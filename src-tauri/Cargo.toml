@@ -3,7 +3,7 @@
 # See LICENSE.md.
 [package]
 name = "mellow-fellows-launcher"
-version = "1.0.0"
+version = "1.0.1"
 description = "Installs, updates and repairs the Mellow Fellows' mods"
 authors = ["Mellow Fellows"]
 edition = "2024"

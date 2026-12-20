@@ -7,9 +7,9 @@
 # launchers update from. The release: the AppImage, the Windows installer, their .sig files, latest.json, SHA256SUMS and
 # build-inputs.txt; the notes are the version's CHANGELOG.md section, the downloads, how to verify the files, and the
 # VirusTotal reports of the AppImage, the installer and the launcher's exe inside it (uploaded by the export before the tag was
-# pushed; the tag's message carries their verdict counts, and a detection is stated next to its link: a release never waits
-# on one). First a draft, its files checked against GitHub's own SHA-256, attested (GitHub's build provenance), then
-# published. Releases are immutable: a published release's files and tag never change. Before it, the sources release its notes
+# pushed, linked from the SHA-256 the tag's message carries; a release never waits for VirusTotal's analyses). First a
+# draft, its files checked against GitHub's own SHA-256, attested (GitHub's build provenance), then published. Releases are
+# immutable: a published release's files and tag never change. Before it, the sources release its notes
 # link: the source of the LGPL, GPL and MPL parts the builds contain (build/sources.sh), one per build/sources.txt.
 name: Release
 
@@ -62,7 +62,7 @@ jobs:
           persist-credentials: false
 
       # The tag names a version: tauri.conf.json's (the export writes a release's version there). The tag's message has the
-      # files the export's build gave ("<sha256>  <file>" lines) and their VirusTotal verdicts.
+      # files the export's build gave ("<sha256>  <file>" lines) and the three VirusTotal reports' ("virustotal <sha256> <file>").
       - name: The version and the expected files
         id: version
         run: |
@@ -91,9 +91,9 @@ jobs:
           gh api "repos/$GH_REPO/git/tags/$tagsha" --jq .message >"$RUNNER_TEMP/tag-message"
           echo "tagsha=$tagsha" >>"$GITHUB_OUTPUT"
           sed -n 's/^\([0-9a-f]\{64\}\)  \(.*\)$/\1  \2/p' "$RUNNER_TEMP/tag-message" | LC_ALL=C sort -k2 >"$RUNNER_TEMP/expected"
-          grep -E '^virustotal [0-9]+ [0-9]+ [0-9a-f]{64} [^ ]+$' "$RUNNER_TEMP/tag-message" >"$RUNNER_TEMP/verdicts" || true
-          if [[ $(wc -l <"$RUNNER_TEMP/verdicts") -ne 3 ]]; then
-            echo "::error::the tag's message doesn't carry the three files' VirusTotal verdicts"; exit 1
+          grep -E '^virustotal [0-9a-f]{64} [^ ]+$' "$RUNNER_TEMP/tag-message" >"$RUNNER_TEMP/reports" || true
+          if [[ $(wc -l <"$RUNNER_TEMP/reports") -ne 3 ]]; then
+            echo "::error::the tag's message doesn't carry the three files' VirusTotal reports"; exit 1
           fi
           if [[ $(wc -l <"$RUNNER_TEMP/expected") -ne 2 ]]; then
             echo "::error::the tag's message doesn't list the two files"; cat "$RUNNER_TEMP/expected"; exit 1
@@ -262,19 +262,16 @@ jobs:
             echo -n "The launcher contains others' software under their own licenses (THIRD-PARTY-NOTICES.txt, also in About): "
             echo "the source of its LGPL, GPL and MPL parts is in [$SOURCES_TAG]($SOURCES_URL)."
             echo
-            echo "### Scanned by VirusTotal"
+            echo "### VirusTotal reports"
             echo
-            while read -r _ malicious suspicious sha name; do
-              if (( malicious + suspicious > 0 )); then
-                verdict=" (flagged by $malicious engine(s) as malicious and $suspicious as suspicious when we published:"
-                verdict+=" unsigned installers and new programs often draw such false positives; the source and the rebuild"
-                verdict+=" below show what the file holds)"
-              else
-                verdict=" (no engine flagged it when we published)"
-              fi
+            echo -n "We uploaded each file to VirusTotal when we published this release; its report shows what the antivirus "
+            echo -n "engines found. Unsigned installers and new programs often draw false positives: the source and the rebuild "
+            echo "below show what each file holds."
+            echo
+            while read -r _ sha name; do
               [[ "$name" == mellow-fellows-launcher.exe ]] && name="the launcher's exe inside the installer"
-              echo "- [${name}](https://www.virustotal.com/gui/file/$sha)$verdict"
-            done <"$RUNNER_TEMP/verdicts"
+              echo "- [${name}](https://www.virustotal.com/gui/file/$sha)"
+            done <"$RUNNER_TEMP/reports"
             echo
             echo "[Impressum / legal notice](https://www.mellow-fellows.eu/legal.html)"
             echo
