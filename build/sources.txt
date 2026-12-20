@@ -1,0 +1,95 @@
+# What the sources release holds, made with THIRD-PARTY-NOTICES.txt by our notices tool from the
+# build's inputs. build/sources.sh fetches it.
+snapshot 20261028T000000Z
+deb at-spi2-core 2.52.0-1build1
+deb brotli 1.1.0-2ubuntu0.1
+deb bzip2 1.0.8-5.1ubuntu0.1
+deb cairo 1.18.0-3build1
+deb curl 8.5.0-2ubuntu10.16
+deb cyrus-sasl2 2.1.28+dfsg1-5ubuntu3.1
+deb dbus 1.14.10-4ubuntu4.1
+deb dconf 0.40.0-4ubuntu0.1
+deb duktape 2.7.0+tests-0ubuntu3
+deb elfutils 0.190-1.1ubuntu0.1
+deb enchant-2 2.3.3-2build2
+deb gdk-pixbuf 2.42.10+dfsg-3ubuntu3.3
+deb glib-networking 2.80.0-1build1
+deb glib2.0 2.80.0-6ubuntu3.10
+deb gnutls28 3.8.3-1.1ubuntu3.6
+deb graphite2 1.3.14-2ubuntu0.24.04.1
+deb gsettings-desktop-schemas 46.1-0ubuntu1
+deb gst-plugins-base1.0 1.24.2-1ubuntu0.5
+deb gstreamer1.0 1.24.2-1ubuntu0.1
+deb gtk+3.0 3.24.41-4ubuntu1.3
+deb harfbuzz 8.3.0-2build2
+deb hyphen 2.8.8-7build3
+deb icu 74.2-1ubuntu3.1
+deb keyutils 1.6.3-3build1
+deb krb5 1.20.1-6ubuntu2.10
+deb lcms2 2.14-2ubuntu0.1
+deb libbsd 0.12.1-1build1.1
+deb libcap2 1:2.66-5ubuntu2.4
+deb libdatrie 0.2.13-3build1
+deb libepoxy 1.5.10-1build1
+deb libevdev 1.13.1+dfsg-1build1
+deb libffi 3.4.6-1build1
+deb libgcrypt20 1.10.3-2ubuntu0.2
+deb libgudev 238-5ubuntu1
+deb libidn2 2.3.7-2build1.1
+deb libjpeg-turbo 2.1.5-2ubuntu2
+deb libmanette 0.2.7-1build2
+deb libmd 1.1.0-2build1.1
+deb libpng1.6 1.6.43-5ubuntu0.7
+deb libproxy 0.5.4-4build1
+deb libpsl 0.21.2-1.1build1
+deb librsvg 2.58.0+dfsg-1ubuntu0.1
+deb libseccomp 2.5.5-1ubuntu3.1
+deb libsecret 0.21.4-1build3
+deb libselinux 3.5-2ubuntu2.1
+deb libsoup3 3.4.4-5ubuntu0.9
+deb libssh 0.10.6-2ubuntu0.5
+deb libtasn1-6 4.19.0-3ubuntu0.24.04.2
+deb libthai 0.1.29-2build1
+deb libunistring 1.1-2build1.1
+deb libunwind 1.6.2-3build1.1
+deb libwebp 1.3.2-0.4build3
+deb libxau 1:1.0.9-1build6
+deb libxcb 1.15-1ubuntu2
+deb libxcomposite 1:0.4.5-1build3
+deb libxcursor 1:1.2.1-1build1
+deb libxdamage 1:1.1.6-1build1
+deb libxdmcp 1:1.1.3-0ubuntu6
+deb libxext 2:1.3.4-1build2
+deb libxfixes 1:6.0.0-2build1
+deb libxi 2:1.8.1-1build1
+deb libxinerama 2:1.1.4-3build1
+deb libxkbcommon 1.6.0-1build1
+deb libxml2 2.9.14+dfsg-1.3ubuntu3.10
+deb libxrandr 2:1.5.2-2build1
+deb libxrender 1:0.9.10-1.1build1
+deb libxslt 1.1.39-0exp1ubuntu0.24.04.3
+deb libzstd 1.5.5+dfsg2-2build1.1
+deb lz4 1.9.4-1build1.1
+deb nettle 3.9.1-2.2build1.1
+deb nghttp2 1.59.0-1ubuntu0.4
+deb openldap 2.6.10+dfsg-0ubuntu0.24.04.1
+deb openssl 3.0.13-0ubuntu3.16
+deb orc 1:0.4.38-1ubuntu0.1
+deb p11-kit 0.25.3-4ubuntu2.2
+deb pango1.0 1.52.1+ds-1build1
+deb pcre2 10.42-4ubuntu2.1
+deb pixman 0.42.2-1build1
+deb rtmpdump 2.4+20151223.gitfa8646d.1-2build7
+deb sqlite3 3.45.1-1ubuntu2.8
+deb systemd 255.4-1ubuntu8.18
+deb util-linux 2.39.3-9ubuntu6.6
+deb wayland 1.22.0-2.1build1
+deb webkit2gtk 2.52.6-0ubuntu0.24.04.1
+deb xz-utils 5.6.1+really5.4.5-1ubuntu0.4
+git type2-runtime 20251108 dd6cebedcbddde9c82f89b011e8e1d40b6e43868 https://github.com/AppImage/type2-runtime
+file fuse-3.15.0.tar.xz 70589cfd5e1cff7ccd6ac91c86c01be340b227285c5e200baa284e401eea2ca0 https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz
+crate cssparser 0.37.0 8c9cdaae01d5ed7882b04d795e7f752f46ff52d2fa3b50a20d28c464510bba98
+crate cssparser-macros 0.7.1 d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a
+crate dtoa-short 0.3.5 cd1511a7b6a56299bd043a9c167a6d2bfb37bf84a6dfceaba651168adfb43c87
+crate option-ext 0.2.0 04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d
+crate selectors 0.38.0 8adfa1c298912827b8a28b223b3b874357397ae706e6190acd9bf28cee99114d

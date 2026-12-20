@@ -1,0 +1,50 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The main window: core APIs, our own title bar (drag, minimize, maximize, close), the folder picker (Choose folder...), and opening our own links in the browser",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close",
+    "dialog:allow-open",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "https://mellow-fellows.eu/*"
+        },
+        {
+          "url": "https://www.patreon.com/cw/MellowFellows*"
+        },
+        {
+          "url": "https://www.youtube.com/@MellowFellowsOfficial*"
+        },
+        {
+          "url": "https://www.reddit.com/user/TheMellowFellows*"
+        },
+        {
+          "url": "https://github.com/mellow-fellows"
+        },
+        {
+          "url": "https://github.com/mellow-fellows/*"
+        },
+        {
+          "url": "https://github.com/Mellow-Fellows/*"
+        },
+        {
+          "url": "https://github.com/ME3Tweaks/LEBinkProxy*"
+        },
+        {
+          "url": "https://github.com/settings/personal-access-tokens*"
+        }
+      ]
+    }
+  ]
+}

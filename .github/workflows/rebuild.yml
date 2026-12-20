@@ -1,0 +1,109 @@
+# Rebuilds the latest release every month, from its tag, as anyone can with build/reproduce.sh, and opens an issue when the
+# rebuild doesn't give the release's bytes or can't run at all (a pinned download gone, a snapshot that moved). A release
+# that can't be rebuilt any more is no longer checkable by its users: that is worth knowing the month it happens, not when
+# someone tries. GitHub turns a scheduled workflow off after 60 days without activity in the repository (an export's
+# commit counts), so a quiet stretch can skip months. By hand: Actions › Rebuild › Run workflow, optionally with a tag.
+name: Rebuild
+
+on:
+  schedule:
+    - cron: '17 4 3 * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'A release tag (v<x.y.z[-pre]>); empty: the latest release'
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rebuild
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rebuild:
+    name: Rebuild the latest release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: The release
+        id: release
+        env:
+          WANTED: ${{ inputs.tag }}
+        run: |
+          # A failure here opens no issue (no tag is set): a typo or a lookup error isn't a release that can't be rebuilt.
+          if [[ -n "$WANTED" ]]; then
+            tag=$WANTED
+          elif ! tag=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name 2>"$RUNNER_TEMP/latest.err"); then
+            if grep -q 'HTTP 404' "$RUNNER_TEMP/latest.err"; then
+              echo "### No release yet: nothing to rebuild" >>"$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            cat "$RUNNER_TEMP/latest.err"; echo "::error::the latest release couldn't be looked up"; exit 1
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$tag is not a release tag"; exit 1; }
+          if [[ $(gh api "repos/$GH_REPO/releases/tags/$tag" --jq .draft) != false ]]; then
+            echo "::error::$tag has no published release"; exit 1
+          fi
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+
+      - name: Check out the tag
+        if: steps.release.outputs.tag != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # As release.yml built it: the image from the tag's build/ files, the variant's path, user and job count.
+      # Its own limit, inside the job's: a hung build fails here and still leaves time for the issue.
+      - name: Rebuild
+        if: steps.release.outputs.tag != ''
+        timeout-minutes: 120
+        env:
+          REBUILD_VARIANT: '1'
+        run: build/rebuild.sh HEAD "$RUNNER_TEMP/out"
+
+      - name: Compare with the release
+        if: steps.release.outputs.tag != ''
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          gh release download "$TAG" -p SHA256SUMS -O "$RUNNER_TEMP/SHA256SUMS.release"
+          LC_ALL=C sort -k2 "$RUNNER_TEMP/SHA256SUMS.release" >"$RUNNER_TEMP/released"
+          LC_ALL=C sort -k2 "$RUNNER_TEMP/out/SHA256SUMS" >"$RUNNER_TEMP/rebuilt"
+          {
+            echo "### $TAG rebuilt"
+            echo '```'
+            cat "$RUNNER_TEMP/rebuilt"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+          diff "$RUNNER_TEMP/released" "$RUNNER_TEMP/rebuilt" || { echo "::error::the rebuild of $TAG differs from the release"; exit 1; }
+          echo "$TAG: byte-identical" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # One open issue per tag: a later failing month comments on it instead of opening another.
+      - name: Open an issue
+        if: failure() && steps.release.outputs.tag != ''
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="The monthly rebuild of $TAG failed"
+          body="The rebuild of $TAG ([this run]($RUN)) failed or gave other bytes than the release. Either an input the build pins is gone or changed upstream (the run's log names it), or the build isn't reproducible any more. Until it's fixed, users can't check this release by rebuilding it (build/reproduce.sh)."
+          number=$(gh issue list --state open --search "\"$title\" in:title" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -1)
+          if [[ -n "$number" ]]; then
+            gh issue comment "$number" --body "Failed again: $RUN"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

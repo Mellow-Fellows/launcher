@@ -1,0 +1,4 @@
+# The build image sees only its own files (build/Dockerfile).
+*
+!build/
+!rust-toolchain.toml

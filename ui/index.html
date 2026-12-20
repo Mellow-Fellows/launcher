@@ -1,0 +1,505 @@
+<!doctype html>
+<!-- Copyright © 2026 Konstantin Köppe and Dominik König (Mellow Fellows) and contributors (see CONTRIBUTORS) -->
+<!-- SPDX-License-Identifier: LicenseRef-MellowFellows-Noncommercial-1.0 -->
+<!-- See LICENSE.md. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mellow Fellows Mod Launcher</title>
+<link rel="stylesheet" href="styles/fonts.css">
+<link rel="stylesheet" href="styles/design.css">
+<link rel="stylesheet" href="styles/app.css">
+<script src="scripts/ui.js" defer></script>
+<script src="scripts/library.js" defer></script>
+<script src="scripts/details.js" defer></script>
+<script src="scripts/games.js" defer></script>
+<script src="scripts/settings.js" defer></script>
+<script src="scripts/about.js" defer></script>
+<script src="scripts/main.js" defer></script>
+</head>
+<body>
+<div class="window">
+<header class="titlebar" data-tauri-drag-region>
+  <span class="titlebar__title" data-tauri-drag-region>Mellow Fellows Mod Launcher</span>
+  <div class="titlebar__controls">
+    <button class="titlebar__btn" type="button" data-window="minimize" aria-label="Minimize"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-minimize"></use></svg></button>
+    <button class="titlebar__btn" type="button" data-window="maximize" aria-label="Maximize"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-maximize" data-field="maximizeIcon"></use></svg></button>
+    <button class="titlebar__btn titlebar__btn--close" type="button" data-window="close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-close"></use></svg></button>
+  </div>
+</header>
+<div class="app" id="app">
+  <nav class="side" aria-label="Main" id="side">
+    <div class="brand"><span class="wordmark"><span class="a">Mellow</span> <span class="b">Fellows</span></span><span class="brand__sub">Mod launcher</span></div>
+    <a class="nav-item" href="#library" data-nav="library"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-library"></use></svg><span>Library</span><span class="nav-count" id="update-count" hidden></span></a>
+    <a class="nav-item" href="#settings" data-nav="settings"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-settings"></use></svg><span>Settings</span></a>
+    <a class="nav-item" href="#about" data-nav="about"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-info"></use></svg><span>About</span></a>
+  </nav>
+
+  <main class="main" id="main">
+    <div id="notices"></div>
+    <div class="page" id="page"></div>
+  </main>
+
+  <footer class="foot" id="foot">
+    <span class="mark mark--xs"><img src="assets/monogram.svg" alt=""></span>
+    <span>by the Mellow Fellows</span>
+    <span class="foot__ver" id="foot-version">Launcher</span>
+    <span class="foot__sep" aria-hidden="true"></span>
+    <a class="foot__support" href="#about/support"><svg class="ico ico--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-heart"></use></svg>Support us</a>
+  </footer>
+
+  <div class="scrim" id="scrim" hidden></div>
+</div>
+</div>
+
+<svg class="sr" aria-hidden="true">
+  <symbol id="icon-library" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"></rect><rect x="14" y="3" width="7" height="7" rx="2"></rect><rect x="3" y="14" width="7" height="7" rx="2"></rect><rect x="14" y="14" width="7" height="7" rx="2"></rect></symbol>
+  <symbol id="icon-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"></path><circle cx="16" cy="7" r="2"></circle><circle cx="10" cy="17" r="2"></circle></symbol>
+  <symbol id="icon-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5M12 8h.01"></path></symbol>
+  <symbol id="icon-heart" viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"></path></symbol>
+  <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></symbol>
+  <symbol id="icon-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"></path></symbol>
+  <symbol id="icon-repair" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-.5-.5-2.5z"></path></symbol>
+  <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></symbol>
+  <symbol id="icon-verified" viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"></path><path d="M8.5 12l2.5 2.5 4.5-5"></path></symbol>
+  <symbol id="icon-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"></path></symbol>
+  <symbol id="icon-alert" viewBox="0 0 24 24"><path d="M12 7v6M12 17h.01"></path></symbol>
+  <symbol id="icon-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"></path></symbol>
+  <symbol id="icon-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"></path></symbol>
+  <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"></path></symbol>
+  <symbol id="icon-back" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"></path></symbol>
+  <symbol id="icon-next" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"></path></symbol>
+  <symbol id="icon-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></symbol>
+  <symbol id="icon-save" viewBox="0 0 24 24"><path d="M5 4h11l3 3v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z"></path><path d="M8 4v5h7V4M8 20v-6h8v6"></path></symbol>
+  <symbol id="icon-archive" viewBox="0 0 24 24"><path d="M4 7h16v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"></path><path d="M3 4h18v3H3zM10 11h4"></path></symbol>
+  <symbol id="icon-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></symbol>
+  <symbol id="icon-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"></rect><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"></path></symbol>
+  <symbol id="icon-minimize" viewBox="0 0 24 24"><path d="M6 12h12"></path></symbol>
+  <symbol id="icon-maximize" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"></rect></symbol>
+  <symbol id="icon-restore" viewBox="0 0 24 24"><rect x="5" y="9" width="10" height="10" rx="2"></rect><path d="M9 9V7a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-2"></path></symbol>
+  <symbol id="icon-offline" viewBox="0 0 24 24"><path d="M3 3l18 18M8.5 16.5a5 5 0 0 1 7 0M5 12.5a10 10 0 0 1 4-2.3M19 12.5a10 10 0 0 0-3.2-2M12 20h.01"></path></symbol>
+  <symbol id="icon-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"></path></symbol>
+  <symbol id="brand-youtube" viewBox="0 0 24 24"><path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"></path></symbol>
+  <symbol id="brand-reddit" viewBox="0 0 24 24"><path d="M12 0C5.373 0 0 5.373 0 12c0 3.314 1.343 6.314 3.515 8.485l-2.286 2.286C.775 23.225 1.097 24 1.738 24H12c6.627 0 12-5.373 12-12S18.627 0 12 0Zm4.388 3.199c1.104 0 1.999.895 1.999 1.999 0 1.105-.895 2-1.999 2-.946 0-1.739-.657-1.947-1.539v.002c-1.147.162-2.032 1.15-2.032 2.341v.007c1.776.067 3.4.567 4.686 1.363.473-.363 1.064-.58 1.707-.58 1.547 0 2.802 1.254 2.802 2.802 0 1.117-.655 2.081-1.601 2.531-.088 3.256-3.637 5.876-7.997 5.876-4.361 0-7.905-2.617-7.998-5.87-.954-.447-1.614-1.415-1.614-2.538 0-1.548 1.255-2.802 2.803-2.802.645 0 1.239.218 1.712.585 1.275-.79 2.881-1.291 4.64-1.365v-.01c0-1.663 1.263-3.034 2.88-3.207.188-.911.993-1.595 1.959-1.595Zm-8.085 8.376c-.784 0-1.459.78-1.506 1.797-.047 1.016.64 1.429 1.426 1.429.786 0 1.371-.369 1.418-1.385.047-1.017-.553-1.841-1.338-1.841Zm7.406 0c-.786 0-1.385.824-1.338 1.841.047 1.017.634 1.385 1.418 1.385.785 0 1.473-.413 1.426-1.429-.046-1.017-.721-1.797-1.506-1.797Zm-3.703 4.013c-.974 0-1.907.048-2.77.135-.147.015-.241.168-.183.305.483 1.154 1.622 1.964 2.953 1.964 1.33 0 2.47-.81 2.953-1.964.057-.137-.037-.29-.184-.305-.863-.087-1.795-.135-2.769-.135Z"></path></symbol>
+  <symbol id="brand-github" viewBox="0 0 24 24"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"></path></symbol>
+  <symbol id="brand-patreon" viewBox="0 0 24 24"><path d="M22.957 7.21c-.004-3.064-2.391-5.576-5.191-6.482-3.478-1.125-8.064-.962-11.384.604C2.357 3.231 1.093 7.391 1.046 11.54c-.039 3.411.302 12.396 5.369 12.46 3.765.047 4.326-4.804 6.068-7.141 1.24-1.662 2.836-2.132 4.801-2.618 3.376-.836 5.678-3.501 5.673-7.031Z"></path></symbol>
+</svg>
+
+<template id="tpl-page-library">
+  <div class="page">
+    <header class="page-head">
+      <div class="page-head__text">
+        <h1 class="page-title">Library</h1>
+        <p class="body">Get a mod ready here, then start your game the way you always do.</p>
+        <p class="meta" data-field="checked" hidden></p>
+      </div>
+      <button class="btn btn--ghost" type="button" data-field="check"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-refresh"></use></svg>Check for updates</button>
+    </header>
+    <div class="cards" data-field="cards"></div>
+  </div>
+</template>
+
+<template id="tpl-modcard">
+  <article class="modcard">
+    <div class="modcard__art" aria-hidden="true">
+      <img class="art__spark art__spark--1" src="assets/sparkle.svg" alt="">
+      <img class="art__spark art__spark--2" src="assets/sparkle.svg" alt="">
+      <img class="art__spark art__spark--3" src="assets/sparkle.svg" alt="">
+      <div class="art__fellows"><img src="assets/fellow-sage.svg" alt=""><img src="assets/fellow-honey.svg" alt=""></div>
+      <span class="art__label">CO-OP MOD</span>
+    </div>
+    <div class="modcard__body">
+      <div class="modcard__top"><span class="modcard__game" data-field="game"></span><span class="tag" data-field="tag"><span class="tag__dot"></span><span data-field="tagText"></span></span></div>
+      <h2 class="modcard__title"><a data-field="name"></a></h2>
+      <p class="modcard__desc" data-field="description"></p>
+      <div class="modcard__foot">
+        <p class="modcard__state" data-field="state"></p>
+        <div class="modcard__actions" data-field="actions">
+          <a class="btn btn--ghost" data-field="details">Details</a>
+          <button class="btn" type="button" data-field="action" disabled><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use data-field="actionIcon"></use></svg><span data-field="actionText"></span></button>
+        </div>
+      </div>
+    </div>
+  </article>
+</template>
+
+<template id="tpl-modcard-later">
+  <article class="modcard modcard--later">
+    <div class="modcard__art" aria-hidden="true">
+      <div class="art__ghost"><span></span><span></span></div>
+    </div>
+    <div class="modcard__body">
+      <div class="modcard__top"><span class="modcard__game" data-field="game"></span><span class="tag tag--later"><span class="tag__dot"></span>Coming later</span></div>
+      <h2 class="modcard__title" data-field="name"></h2>
+      <p class="modcard__desc" data-field="description"></p>
+    </div>
+  </article>
+</template>
+
+<template id="tpl-progress">
+  <div class="progress-inline">
+    <div class="progress-inline__row"><span data-field="label"></span><span class="mono" data-field="percent"></span></div>
+    <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" data-field="bar"><span data-field="fill"></span></div>
+  </div>
+</template>
+
+<template id="tpl-banner">
+  <div class="banner" role="alert">
+    <span class="banner__icon" data-field="icon"><svg class="ico ico--sm" viewBox="0 0 24 24" aria-hidden="true"><use data-field="iconUse"></use></svg></span>
+    <p class="banner__text"><strong data-field="title"></strong> <span data-field="text"></span></p>
+    <button class="btn btn--ghost" type="button" data-field="action" hidden></button>
+    <button class="icon-btn" type="button" aria-label="Dismiss" data-field="dismiss"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-close"></use></svg></button>
+  </div>
+</template>
+
+<template id="tpl-page-details">
+  <div class="page page--details">
+    <a class="back" href="#library"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-back"></use></svg>Library</a>
+    <header class="mod-head">
+      <div class="mod-tile" aria-hidden="true">
+        <img class="mod-tile__spark" src="assets/sparkle.svg" alt="">
+        <img class="mod-tile__sage" src="assets/fellow-sage.svg" alt="">
+        <img class="mod-tile__honey" src="assets/fellow-honey.svg" alt="">
+      </div>
+      <div class="mod-head__text">
+        <span class="modcard__game" data-field="game"></span>
+        <div class="mod-head__title">
+          <h1 class="page-title" data-field="name"></h1>
+          <span class="tag" data-field="tag"><span class="tag__dot"></span><span data-field="tagText"></span></span>
+        </div>
+        <span class="verified" data-field="verified" hidden><svg class="ico ico--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-verified"></use></svg><span data-field="verifiedText"></span></span>
+      </div>
+    </header>
+    <p class="body body--narrow" data-field="about"></p>
+    <div class="btn-row" data-field="actions">
+      <button class="btn btn--primary" type="button" data-field="action" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use data-field="actionIcon"></use></svg><span data-field="actionText"></span></button>
+      <button class="btn btn--ghost" type="button" data-field="backup" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-save"></use></svg>Back up my saves</button>
+      <button class="btn btn--ghost" type="button" data-field="folder" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-folder"></use></svg>Open game folder</button>
+      <button class="btn btn--danger-ghost" type="button" data-field="uninstall" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-trash"></use></svg>Uninstall</button>
+    </div>
+    <div data-field="progress"></div>
+    <div class="details-grid">
+      <section class="panel panel--tight" aria-labelledby="rn">
+        <div class="panel__head">
+          <h2 class="h3" id="rn">Release notes</h2>
+          <span class="meta">from the release on our source page</span>
+        </div>
+        <div class="notes" data-field="notes"></div>
+        <button class="btn btn--link btn--start" type="button" data-field="allNotes" hidden>Show all release notes</button>
+      </section>
+      <section class="panel panel--tight" aria-labelledby="vs">
+        <h2 class="h3" id="vs">Versions</h2>
+        <dl class="kv">
+          <dt>Installed</dt><dd class="mono" data-field="installed"></dd>
+          <dt>Latest</dt><dd class="mono is-latest" data-field="latest"></dd>
+          <dt>Your game</dt><dd data-field="gameVersion"></dd>
+          <dt data-field="othersLabel" hidden>Other mods</dt><dd class="is-warn" data-field="others" hidden></dd>
+        </dl>
+        <hr class="divider">
+        <div class="link-list">
+          <button class="link-row" type="button" data-field="logs" hidden><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-archive"></use></svg>Collect logs for a bug report</button>
+        </div>
+      </section>
+    </div>
+    <details class="disclosure" data-field="installs">
+      <summary>
+        <svg class="ico disclosure__chev" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-next"></use></svg>
+        <span class="disclosure__title"><b>What gets installed</b><span data-field="installsSummary"></span></span>
+        <span class="verified verified--sm"><svg class="ico ico--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-verified"></use></svg>Checked</span>
+      </summary>
+      <div class="disclosure__body">
+        <p class="small" data-field="installsIntro"></p>
+        <table class="files">
+          <thead><tr><th scope="col">File</th><th scope="col">What happens</th><th scope="col">SHA-256</th></tr></thead>
+          <tbody data-field="files"></tbody>
+        </table>
+        <dl class="kv">
+          <dt>Built from source</dt><dd><span class="mono" data-field="commit"></span> · <a class="link" data-field="source">View the source code</a></dd>
+          <dt>Checked</dt><dd>Every file against its checksum, before anything in your game folder changes</dd>
+          <dt>ASI loader</dt><dd>LEBinkProxy by ME3Tweaks, used with thanks · <a class="link" href="https://github.com/ME3Tweaks/LEBinkProxy">Project page</a></dd>
+        </dl>
+        <div class="btn-row">
+          <button class="btn btn--ghost" type="button" data-field="copy"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-copy"></use></svg><span data-field="copyText">Copy full checksums</span></button>
+        </div>
+      </div>
+    </details>
+    <p class="meta meta--fine" data-field="disclaimer"></p>
+  </div>
+</template>
+
+<template id="tpl-dialog-uninstall">
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
+    <div class="dialog__head">
+      <span class="banner__icon banner__icon--danger banner__icon--tilted"><svg class="ico ico--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-trash"></use></svg></span>
+      <h2 class="dialog__title" id="dlg-title" data-field="title"></h2>
+    </div>
+    <p class="dialog__body">We'll put your game back the way it was:</p>
+    <ul class="dialog__list">
+      <li data-field="removed"></li>
+      <li data-field="loader"></li>
+      <li>Your saves stay where they are. Nothing is deleted from them.</li>
+    </ul>
+    <div class="dialog__foot">
+      <button class="btn btn--ghost" type="button" data-field="cancel">Keep it</button>
+      <button class="btn btn--danger" type="button" data-field="confirm">Uninstall</button>
+    </div>
+  </div>
+</template>
+
+<template id="tpl-dialog-permission">
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-perm">
+    <div class="dialog__head">
+      <span class="banner__icon banner__icon--info"><svg class="ico ico--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-shield"></use></svg></span>
+      <h2 class="dialog__title" id="dlg-perm">Windows will ask for permission</h2>
+    </div>
+    <p class="dialog__body">Your game is in a protected folder, which is normal for the EA app:</p>
+    <p class="mono dialog__path" data-field="path"></p>
+    <p class="dialog__body">Windows will ask whether its folder permission tool (icacls) may make changes. Choose <span class="text-strong">Yes</span>: your Windows user can then write to this one folder, so we can install the mod there now and update it later without asking again.</p>
+    <div class="dialog__foot">
+      <button class="btn btn--ghost" type="button" data-field="cancel">Cancel</button>
+      <button class="btn btn--primary" type="button" data-field="confirm">Continue</button>
+    </div>
+  </div>
+</template>
+
+<template id="tpl-dialog-backup">
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-backup">
+    <div class="dialog__head">
+      <span class="banner__icon banner__icon--info"><svg class="ico ico--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-save"></use></svg></span>
+      <h2 class="dialog__title" id="dlg-backup">Back up your saves first?</h2>
+    </div>
+    <p class="dialog__body"><span data-field="name"></span> uses the host's saves: in co-op, your game may get your partner's. A backup keeps yours safe. It goes to your Downloads folder.</p>
+    <div class="dialog__foot">
+      <button class="btn btn--ghost" type="button" data-field="cancel">Cancel</button>
+      <button class="btn btn--ghost" type="button" data-field="skip">Install without</button>
+      <button class="btn btn--primary" type="button" data-field="confirm">Back up, then install</button>
+    </div>
+  </div>
+</template>
+
+<template id="tpl-dialog-others">
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-others">
+    <div class="dialog__head">
+      <span class="banner__icon banner__icon--warn"><svg class="ico ico--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-alert"></use></svg></span>
+      <h2 class="dialog__title" id="dlg-others">Your game has other mods</h2>
+    </div>
+    <p class="dialog__body">We found <span data-field="what"></span>.</p>
+    <p class="dialog__body" data-field="blocked" hidden>We can't install <span data-field="blockedName"></span> next to that loader: it isn't one we know how to keep as it is.</p>
+    <p class="dialog__body"><span data-field="name"></span> is made for an unmodded game: other mods will most likely break co-op, or make your game play differently from your partner's.</p>
+    <p class="dialog__body">For co-op, start from a clean game: <span data-field="advice"></span>.</p>
+    <div class="dialog__foot">
+      <button class="btn btn--ghost" type="button" data-field="confirm">Install anyway</button>
+      <button class="btn btn--primary" type="button" data-field="cancel">Cancel</button>
+    </div>
+  </div>
+</template>
+
+<template id="tpl-dialog-offline">
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-offline">
+    <div class="dialog__head">
+      <span class="banner__icon banner__icon--info"><svg class="ico ico--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-offline"></use></svg></span>
+      <h2 class="dialog__title" id="dlg-offline">You're offline</h2>
+    </div>
+    <p class="dialog__body">We can't check for updates right now. That's fine: your installed mods keep working, and you can still uninstall. Installing and updating wait until you're back online.</p>
+    <div class="dialog__foot">
+      <button class="btn btn--ghost" type="button" data-field="confirm">Try again</button>
+      <button class="btn btn--primary" type="button" data-field="cancel">OK</button>
+    </div>
+  </div>
+</template>
+
+<template id="tpl-page-games">
+  <div class="page page--games">
+    <a class="back" href="#library" data-field="back"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-back"></use></svg>Library</a>
+    <header class="page-head">
+      <div class="page-head__text">
+        <p class="label label--honey" data-field="step" hidden>Step 2 of 2</p>
+        <h1 class="page-title">Finding your games</h1>
+        <p class="body" data-field="lookedIn"></p>
+      </div>
+      <button class="btn btn--ghost" type="button" data-field="rescan"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-refresh"></use></svg>Rescan</button>
+    </header>
+    <ul class="game-list" data-field="list"></ul>
+    <div class="notice notice--flat" data-field="why" hidden>
+      <span class="banner__icon banner__icon--info banner__icon--small"><svg class="ico ico--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-info"></use></svg></span>
+      <div class="notice__body">
+        <p class="notice__title">Why “isn't supported yet”?</p>
+        <p class="notice__text">Our mods work with exact game versions. When a game gets a patch, we update the mod to match, and the update shows up in your Library. Until then, the mod waits.</p>
+      </div>
+    </div>
+    <div class="game-row game-row--missing">
+      <span class="store-tile store-tile--empty" aria-hidden="true"><svg class="ico" viewBox="0 0 24 24"><use href="#icon-folder"></use></svg></span>
+      <div class="game-row__main">
+        <span class="game-row__name">Game somewhere else?</span>
+        <span class="small">Point us to the folder and we'll check it.</span>
+      </div>
+      <div class="game-row__side"><button class="btn btn--ghost" type="button" data-field="choose">Choose folder…</button></div>
+    </div>
+    <div class="setup-foot" data-field="setupFoot" hidden>
+      <a class="back back--plain" href="#welcome"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-back"></use></svg>Back</a>
+      <button class="btn btn--primary btn--md" type="button" data-field="done">Go to my library<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-next"></use></svg></button>
+    </div>
+  </div>
+</template>
+
+<template id="tpl-game-row">
+  <li class="game-row">
+    <span class="store-tile" aria-hidden="true" data-field="store"></span>
+    <div class="game-row__main">
+      <span class="game-row__name"><span data-field="title"></span> <span class="meta meta--strong" data-field="meta"></span></span>
+      <span class="game-row__path" data-field="path"></span>
+    </div>
+    <div class="game-row__side">
+      <span class="game-row__buttons" data-field="buttons" hidden>
+        <button class="btn btn--link" type="button" data-field="pick" hidden>Install mods here</button>
+        <button class="btn btn--link" type="button" data-field="remove" hidden>Remove</button>
+      </span>
+      <span class="tag" data-field="tag"><span class="tag__dot"></span><span data-field="tagText"></span></span>
+    </div>
+  </li>
+</template>
+
+<template id="tpl-page-settings">
+  <div class="page page--settings">
+    <h1 class="page-title">Settings</h1>
+    <section class="panel panel--tight" aria-labelledby="gl">
+      <div class="panel__head">
+        <div class="panel__head-text">
+          <h2 class="h3" id="gl">Game locations</h2>
+          <span class="meta">Where we found your games. Rescan after you move or reinstall one.</span>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn--ghost" type="button" data-field="choose">Choose folder…</button>
+          <button class="btn btn--ghost" type="button" data-field="rescan"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-refresh"></use></svg>Rescan</button>
+        </div>
+      </div>
+      <ul class="game-list game-list--compact" data-field="list"></ul>
+    </section>
+    <div class="settings-grid">
+      <section class="panel panel--tight panel--rows" aria-labelledby="up">
+        <h2 class="h3" id="up">Updates</h2>
+        <div class="set-row">
+          <label class="set-row__text" for="s-check"><span class="set-row__label">Check for updates at start</span><span class="set-row__hint">Otherwise only when you press “Check for updates”</span></label>
+          <input class="switch" type="checkbox" role="switch" id="s-check" data-field="checkAtStart">
+        </div>
+        <div class="set-row">
+          <label class="set-row__text" for="s-test"><span class="set-row__label">Test builds <span class="tag tag--info tag--sm"><span class="tag__dot"></span>Unstable</span></span><span class="set-row__hint">For our testers. Things may break.</span></label>
+          <input class="switch" type="checkbox" role="switch" id="s-test" data-field="testBuilds">
+        </div>
+      </section>
+      <section class="panel panel--tight panel--rows" aria-labelledby="ot">
+        <h2 class="h3" id="ot">Other</h2>
+        <div class="set-row">
+          <div class="set-row__text"><span class="set-row__label">Data folder</span><span class="game-row__path game-row__path--narrow" data-field="dataDir"></span></div>
+          <button class="btn btn--ghost" type="button" data-field="openData">Open</button>
+        </div>
+        <div class="set-row">
+          <div class="set-row__text"><span class="set-row__label">Welcome screen</span><span class="set-row__hint" data-field="welcomeHint">Show it again next start</span></div>
+          <button class="btn btn--ghost" type="button" data-field="resetWelcome">Reset</button>
+        </div>
+      </section>
+    </div>
+    <section class="panel panel--tight" aria-labelledby="pb" data-field="private" hidden>
+      <div class="panel__head">
+        <div class="panel__head-text">
+          <h2 class="h3" id="pb">Private builds <span class="tag tag--info tag--sm"><span class="tag__dot"></span>For testers</span></h2>
+          <span class="meta">Builds from a private GitHub repository, with a read-only token. They show up as test builds.</span>
+        </div>
+        <button class="btn btn--link" type="button" data-field="hidePrivate">Hide</button>
+      </div>
+      <div class="field-row">
+        <label class="field-row__label" for="s-token">GitHub token</label>
+        <input class="field" type="password" id="s-token" autocomplete="off" spellcheck="false" data-field="token">
+        <button class="btn btn--ghost" type="button" data-field="saveToken">Save</button>
+        <button class="btn btn--danger-ghost" type="button" data-field="removeToken" hidden>Remove</button>
+      </div>
+      <div class="notice notice--flat">
+        <span class="banner__icon banner__icon--info banner__icon--small"><svg class="ico ico--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-shield"></use></svg></span>
+        <div class="notice__body">
+          <p class="notice__title">Where your token is kept</p>
+          <p class="notice__text" data-field="tokenWhere"></p>
+          <p class="notice__text" data-field="tokenUse">It's sent only to GitHub (api.github.com), to read the releases of the repositories below, and nowhere else.</p>
+          <p class="notice__text" data-field="tokenHow"></p>
+        </div>
+      </div>
+      <div data-field="repos"></div>
+      <div class="btn-row"><button class="btn btn--ghost" type="button" data-field="saveRepos">Save repositories</button></div>
+    </section>
+  </div>
+</template>
+
+<template id="tpl-repo-row">
+  <div class="field-row">
+    <label class="field-row__label" data-field="label"></label>
+    <input class="field" type="text" placeholder="owner/repository" autocomplete="off" spellcheck="false" data-field="input">
+  </div>
+</template>
+
+<template id="tpl-page-about">
+  <div class="page page--about">
+    <header class="about-head">
+      <img class="about-head__logo" src="assets/logo.svg" alt="Mellow Fellows">
+      <div class="about-head__text">
+        <h1 class="page-title page-title--sm">Mellow Fellows Mod Launcher</h1>
+        <p class="small about-head__build"><span class="mono is-cream" data-field="version"></span><span class="dot-sep">·</span><span class="mono" data-field="build"></span></p>
+        <div class="socials" data-field="socials"></div>
+      </div>
+    </header>
+    <div class="about-grid">
+      <section class="panel panel--tight" id="support" aria-labelledby="sp">
+        <h2 class="h3 h3--icon" id="sp"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-heart"></use></svg>Support us</h2>
+        <p class="small">We make these mods in our spare time, and they're free. If you'd like to leave a tip, Patreon is the place. Never needed, always appreciated.</p>
+        <a class="btn btn--secondary btn--start" data-link="patreon">Tip us on Patreon<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-external"></use></svg></a>
+      </section>
+      <section class="panel panel--tight" aria-labelledby="sc">
+        <h2 class="h3" id="sc">Source and credits</h2>
+        <dl class="kv kv--auto">
+          <dt>Source code</dt><dd><a class="link" data-link="source">On GitHub</a></dd>
+          <dt>License</dt><dd><a class="link" data-link="license">Noncommercial License 1.0</a></dd>
+          <dt>Others' software</dt><dd><a class="link" href="#notices">Third-party notices</a></dd>
+          <dt>Built with</dt><dd>Tauri</dd>
+          <dt>ASI loader</dt><dd>LEBinkProxy by ME3Tweaks</dd>
+          <dt>Fonts</dt><dd>Fraunces, Nunito, JetBrains Mono · SIL OFL 1.1</dd>
+          <dt>Icons</dt><dd>Simple Icons · CC0</dd>
+        </dl>
+      </section>
+    </div>
+    <p class="meta meta--fine meta--bottom">The Mellow Fellows make unofficial fan mods. We are not affiliated with or endorsed by the publishers or developers of these games. All game names, trademarks and content belong to their respective owners.</p>
+  </div>
+</template>
+
+<template id="tpl-page-notices">
+  <div class="page page--notices">
+    <a class="back" href="#about"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-back"></use></svg>About</a>
+    <h1 class="page-title page-title--sm">Third-party notices</h1>
+    <p class="small">The launcher is built with software by others, under their own licenses. Their notices, as this build carries them (also in THIRD-PARTY-NOTICES.txt, in the launcher's install folder or AppImage):</p>
+    <pre class="notices" data-field="text"></pre>
+  </div>
+</template>
+
+<template id="tpl-page-welcome">
+  <div class="page page--welcome">
+    <div class="welcome__logo"><img src="assets/logo.svg" alt="Mellow Fellows"></div>
+    <div class="welcome__text">
+      <div class="welcome__intro">
+        <p class="label label--honey">Welcome</p>
+        <h1 class="title-xl title-xl--welcome">Co-op mods, ready in a click.</h1>
+        <p class="lead">This launcher installs, updates and repairs the Mellow Fellows' mods. Then you start your game the way you always do.</p>
+      </div>
+      <section class="panel panel--welcome" aria-labelledby="sup">
+        <h2 class="h3 h3--icon" id="sup"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-heart"></use></svg>Free, and made for fun</h2>
+        <p class="body">We build these mods in our spare time, because we love these games and enjoy making things for them. They're free. If you'd like to leave a tip, you can do that on Patreon. It's never needed, and always appreciated.</p>
+        <div class="btn-row btn-row--tight">
+          <a class="btn btn--secondary" data-link="patreon">Tip us on Patreon<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-external"></use></svg></a>
+          <div class="socials socials--spaced" data-field="socials"></div>
+        </div>
+      </section>
+      <div class="welcome__foot">
+        <p class="meta meta--fine">The Mellow Fellows make unofficial fan mods. We are not affiliated with or endorsed by the publishers or developers of these games. All game names, trademarks and content belong to their respective owners.</p>
+        <a class="btn btn--primary btn--md" href="#setup">Get started<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-next"></use></svg></a>
+      </div>
+    </div>
+  </div>
+</template>
+</body>
+</html>
