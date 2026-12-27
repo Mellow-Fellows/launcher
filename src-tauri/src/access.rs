@@ -4,29 +4,43 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::manifest::Manifest;
+use crate::manifest::{Part, part_folder};
 use crate::record::InstallRecord;
 
-pub fn release_paths(release: &Manifest) -> Vec<&str> {
-    let mut paths: Vec<&str> = release.files.iter().map(|f| f.path.as_str()).collect();
-    if let Some(loader) = &release.loader {
-        paths.push(&loader.path);
-        paths.push(&loader.original);
-    }
-    paths
+pub fn release_paths<'m>(parts: &[&'m Part]) -> Vec<&'m str> {
+    parts
+        .iter()
+        .flat_map(|part| {
+            let files = part.files.iter().map(|f| &f.path);
+            files.chain(part.loader.iter().flat_map(|l| [&l.path, &l.original]))
+        })
+        .map(String::as_str)
+        .collect()
 }
 
 pub fn record_paths(record: &InstallRecord) -> Vec<&str> {
-    let mut paths: Vec<&str> = record.files.iter().map(|f| f.path.as_str()).collect();
-    if let Some(loader) = &record.loader {
-        paths.push(&loader.path);
-        paths.push(&loader.original);
-    }
-    paths.extend(record.dirs.iter().map(String::as_str));
-    paths
+    let files = record.files.iter().map(|f| &f.path);
+    let loaders = record.loaders.iter().flat_map(|l| [&l.path, &l.original]);
+    files.chain(loaders).chain(&record.dirs).map(String::as_str).collect()
 }
 
-pub fn target_dir(game: &Path, paths: &[&str]) -> PathBuf {
+pub fn target_dirs(game: &Path, paths: &[&str]) -> Vec<PathBuf> {
+    let mut parts: Vec<(&str, Vec<&str>)> = Vec::new();
+    for path in paths {
+        let folder = part_folder(path);
+        match parts.iter_mut().find(|(f, _)| *f == folder) {
+            Some((_, paths)) => paths.push(path),
+            None => parts.push((folder, vec![path])),
+        }
+    }
+    parts
+        .iter()
+        .filter(|(folder, _)| game.join(folder).is_dir())
+        .map(|(_, paths)| target_dir(game, paths))
+        .collect()
+}
+
+fn target_dir(game: &Path, paths: &[&str]) -> PathBuf {
     let parents: Vec<Vec<&str>> = paths
         .iter()
         .map(|p| {
@@ -161,47 +175,46 @@ fn run_elevated(program: &str, params: &str) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{Channel, Game, GameBuild, KnownFile, Loader, ModFile};
+    use crate::manifest::{Channel, GameBuild, KnownFile, Loader, Manifest, ModFile};
 
     fn release(files: &[&str]) -> Manifest {
         Manifest {
-            schema: 1,
             mod_id: "x".into(),
             version: "1.0.0".parse().unwrap(),
             channel: Channel::Stable,
             released: String::new(),
             commit: String::new(),
             source: String::new(),
-            game: Game {
-                id: "me-le".into(),
+            game_id: "me-le".into(),
+            parts: vec![Part {
                 part: "ME1".into(),
-            },
-            builds: vec![GameBuild {
-                version: "1".into(),
-                files: vec![KnownFile {
-                    path: "a".into(),
-                    sha256: String::new(),
+                builds: vec![GameBuild {
+                    version: "1".into(),
+                    files: vec![KnownFile {
+                        path: "a".into(),
+                        sha256: String::new(),
+                    }],
                 }],
-            }],
-            loader: Some(Loader {
-                name: String::new(),
-                version: String::new(),
-                path: "Game/ME1/Binaries/Win64/bink2w64.dll".into(),
-                original: "Game/ME1/Binaries/Win64/bink2w64_original.dll".into(),
-                sha256: String::new(),
-                url: String::new(),
-            }),
-            files: files
-                .iter()
-                .map(|p| ModFile {
-                    path: p.to_string(),
+                loader: Some(Loader {
+                    name: String::new(),
+                    version: String::new(),
+                    path: "Game/ME1/Binaries/Win64/bink2w64.dll".into(),
+                    original: "Game/ME1/Binaries/Win64/bink2w64_original.dll".into(),
                     sha256: String::new(),
-                    size: 0,
                     url: String::new(),
-                })
-                .collect(),
+                }),
+                files: files
+                    .iter()
+                    .map(|p| ModFile {
+                        path: p.to_string(),
+                        sha256: String::new(),
+                        size: 0,
+                        url: String::new(),
+                    })
+                    .collect(),
+                logs: Vec::new(),
+            }],
             notes: String::new(),
-            logs: Vec::new(),
         }
     }
 
@@ -214,7 +227,7 @@ mod tests {
             "Game/ME1/Binaries/Win64/MECoop/modules/MECoopMod.dll",
         ]);
         assert_eq!(
-            target_dir(&game, &release_paths(&r)),
+            target_dir(&game, &release_paths(&[&r.parts[0]])),
             game.join("Game/ME1/Binaries/Win64")
         );
         let deeper = release(&[
@@ -222,9 +235,9 @@ mod tests {
             "Game/ME1/Binaries/Win64/ASI/New/y.asi",
         ]);
         let mut only_files = deeper.clone();
-        only_files.loader = None;
+        only_files.parts[0].loader = None;
         assert_eq!(
-            target_dir(&game, &release_paths(&only_files)),
+            target_dir(&game, &release_paths(&[&only_files.parts[0]])),
             game.join("Game/ME1/Binaries/Win64")
         );
         assert!(writable(&game));
@@ -240,10 +253,10 @@ mod tests {
             "Game/ME1/Binaries/Win64/ASI/MECoopLoader.asi",
             "Game/ME1/Binaries/Win64/MECoop/modules/MECoopMod.dll",
         ]);
-        let loader = r.loader.as_ref().unwrap();
+        let loader = r.parts[0].loader.as_ref().unwrap();
         let record = InstallRecord {
             version: "1.0.0".into(),
-            files: r
+            files: r.parts[0]
                 .files
                 .iter()
                 .map(|f| KnownFile {
@@ -251,12 +264,12 @@ mod tests {
                     sha256: String::new(),
                 })
                 .collect(),
-            loader: Some(RecordedLoader {
+            loaders: vec![RecordedLoader {
                 path: loader.path.clone(),
                 original: loader.original.clone(),
                 sha256: String::new(),
                 stock: String::new(),
-            }),
+            }],
             dirs: vec![
                 "Game/ME1/Binaries/Win64/ASI".into(),
                 "Game/ME1/Binaries/Win64/MECoop".into(),
@@ -264,20 +277,44 @@ mod tests {
             ],
             logs: Vec::new(),
             game: Vec::new(),
-            kept_loader: None,
+            kept_loaders: Vec::new(),
         };
         assert_eq!(
             target_dir(&game, &record_paths(&record)),
-            target_dir(&game, &release_paths(&r))
+            target_dir(&game, &release_paths(&[&r.parts[0]]))
         );
         let only_dirs = InstallRecord {
             files: Vec::new(),
-            loader: None,
+            loaders: Vec::new(),
             ..record
         };
         assert_eq!(
             target_dir(&game, &record_paths(&only_dirs)),
             game.join("Game/ME1/Binaries/Win64")
+        );
+        fs::remove_dir_all(&game).unwrap();
+    }
+
+    #[test]
+    fn each_part_of_the_game_is_a_folder_of_its_own() {
+        let game = std::env::temp_dir().join(format!("mf-launcher-access-parts-{}", std::process::id()));
+        let win64 = |part: &str| format!("Game/{part}/Binaries/Win64");
+        for part in ["ME1", "ME2", "ME3"] {
+            fs::create_dir_all(game.join(win64(part))).unwrap();
+        }
+        let paths: Vec<String> = ["ME1", "ME2", "ME3"]
+            .iter()
+            .flat_map(|p| ["ASI/M.asi", "bink2w64.dll"].map(|f| format!("{}/{f}", win64(p))))
+            .collect();
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        assert_eq!(
+            target_dirs(&game, &paths),
+            [win64("ME1"), win64("ME2"), win64("ME3")].map(|p| game.join(p))
+        );
+        fs::remove_dir_all(game.join("Game/ME3")).unwrap();
+        assert_eq!(
+            target_dirs(&game, &paths),
+            [win64("ME1"), win64("ME2")].map(|p| game.join(p))
         );
         fs::remove_dir_all(&game).unwrap();
     }

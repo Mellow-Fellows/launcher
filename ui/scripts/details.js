@@ -39,8 +39,11 @@ async function pageDetails(modId) {
       'Your saves are backed up.', "The backup didn't go through."));
   }
   fields.logs.hidden = false;
-  fields.logs.addEventListener('click', () => makeZip(fields.logs, 'collect_logs', modId,
-    'The logs are ready.', "Couldn't collect the logs."));
+  fields.logs.addEventListener('click', async () => {
+    fields.logs.disabled = true;
+    await collectLogs(modId);
+    fields.logs.disabled = false;
+  });
   if (state || data.recorded) {
     fields.uninstall.hidden = false;
     fields.uninstall.disabled = entry.running;
@@ -62,6 +65,13 @@ async function pageDetails(modId) {
     fields.gameVersion.append(span('mono', entry.gameVersion));
   } else {
     fields.gameVersion.textContent = entry.install ? '—' : 'not found';
+  }
+
+  if (entry.games.length) {
+    const why = { notSupported: ' (version not supported yet)', notThere: ' (not installed)' };
+    fields.gamesLabel.hidden = false;
+    fields.games.hidden = false;
+    fields.games.textContent = listText(entry.games.map((g) => g.title + (why[g.state] ?? '')));
   }
 
   if (entry.others) {
@@ -117,16 +127,17 @@ function renderInstalls(fields, entry, data) {
     rows.push(tr);
   };
   for (const file of data.files) row(file.path, `Added: ${entry.name}`, file.sha256);
-  const loader = data.loader;
-  if (loader && loader.willInstall) {
-    row(loader.path, `Added: ${loader.name}, the ASI loader by ME3Tweaks`, loader.sha256);
-    const name = loader.path.split('/').pop();
-    row(loader.original, `Renamed: the game's own ${name}, kept unchanged`, 'unchanged');
-  } else if (loader) {
-    row(loader.path, 'Kept: the ASI loader that is already set up', 'unchanged');
+  for (const loader of data.loaders) {
+    if (loader.willInstall) {
+      row(loader.path, `Added: ${loader.name}, the ASI loader by ME3Tweaks`, loader.sha256);
+      const name = loader.path.split('/').pop();
+      row(loader.original, `Renamed: the game's own ${name}, kept unchanged`, 'unchanged');
+    } else {
+      row(loader.path, 'Kept: the ASI loader that is already set up', 'unchanged');
+    }
   }
   fields.files.replaceChildren(...rows);
-  const changed = data.files.length + (loader && loader.willInstall ? 2 : 0);
+  const changed = data.files.length + 2 * data.loaders.filter((l) => l.willInstall).length;
   fields.installsSummary.textContent = `${count(changed, 'file')} in your game folder · built from public source`;
   fields.installsIntro.textContent = `Everything ${entry.name} puts in your game folder. It changes nothing outside it, apart from the save backup if you ask for one.`;
   fields.commit.textContent = data.commit ? `commit ${data.commit.slice(0, 7)}` : '';
@@ -134,7 +145,7 @@ function renderInstalls(fields, entry, data) {
   else fields.source.remove();
   fields.copy.addEventListener('click', async () => {
     const lines = data.files.map((f) => `${f.sha256}  ${f.path}`);
-    if (loader) lines.push(`${loader.sha256}  ${loader.path}`);
+    lines.push(...data.loaders.map((l) => `${l.sha256}  ${l.path}`));
     try {
       await navigator.clipboard.writeText(`${lines.join('\n')}\n`);
       fields.copyText.textContent = 'Copied';
@@ -160,8 +171,10 @@ async function uninstall(entry, data, fields) {
   const confirmed = await confirmDialog('tpl-dialog-uninstall', (dialog) => {
     dialog.title.textContent = `Uninstall ${entry.name}?`;
     dialog.removed.textContent = `${entry.name} is removed from your game folder.`;
-    dialog.loader.textContent = data.restoresLoader
+    dialog.loader.textContent = data.restoresLoader === 'all'
       ? 'The loader we added is removed, and the game file we renamed gets its name back.'
+      : data.restoresLoader === 'some'
+        ? 'The loader we added is removed, and the game file we renamed gets its name back, except where other mods still use it or a game file check already did that.'
       : data.loaderGone
         ? "The loader we added is already gone: a game file check put the game's own file back."
         : 'The ASI loader stays: another mod manager set it up, or other mods still use it.';

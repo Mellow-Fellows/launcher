@@ -45,6 +45,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(actions::Busy::default())
+        .manage(files::CollectedLogs::default())
         .setup(|app| {
             let dir = app.path().app_local_data_dir()?;
             log::init(&dir);
@@ -85,6 +86,7 @@ fn main() {
             actions::check_access,
             actions::grant_access,
             files::collect_logs,
+            files::clear_logs,
             files::backup_saves,
             app::get_settings,
             app::set_settings,

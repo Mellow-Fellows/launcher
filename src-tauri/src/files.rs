@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
@@ -16,11 +17,52 @@ use crate::settings::SettingsState;
 
 const LOG_EXTENSIONS: &[&str] = &["log", "txt"];
 
+const CLEARED_EXTENSION: &str = "log";
+
+#[derive(Clone, Debug, PartialEq)]
+struct Zipped {
+    path: PathBuf,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl Zipped {
+    fn of(path: &Path) -> Option<Zipped> {
+        let meta = fs::symlink_metadata(path).ok()?;
+        Some(Zipped {
+            path: path.to_path_buf(),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct CollectedLogs(Mutex<Vec<(String, PathBuf, Vec<Zipped>)>>);
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Collected {
+    path: String,
+    clearable: usize,
+    running: bool,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cleared {
+    cleared: usize,
+    kept: usize,
+    changed: usize,
+}
+
 #[tauri::command]
-pub async fn collect_logs(app: AppHandle, mod_id: String) -> Result<String, String> {
+pub async fn collect_logs(app: AppHandle, mod_id: String) -> Result<Collected, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let entry = catalog_entry(&mod_id)?;
         let mut files = Vec::new();
+        let mut clearable = Vec::new();
+        let mut running = false;
         let data = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
         for path in crate::log::files(&data).into_iter().filter(|p| p.is_file()) {
             files.push((format!("launcher/{}", name(&path, &data)), path));
@@ -55,25 +97,67 @@ pub async fn collect_logs(app: AppHandle, mod_id: String) -> Result<String, Stri
                     .record
                     .as_ref()
                     .and_then(|r| list.and_then(|l| l.releases.iter().find(|m| m.version.to_string() == r.version)));
-                let paths: &[String] = match (&current.record, recorded_release) {
-                    (Some(record), _) if !record.logs.is_empty() => &record.logs,
-                    (_, Some(release)) => &release.logs,
-                    _ => current.latest.as_ref().map_or(&[], |l| &l.logs),
-                };
-                for path in paths.iter().filter(|p| crate::manifest::check_path(p).is_ok()) {
+                let release = recorded_release.or(current.latest.as_ref());
+                let paths = current
+                    .record
+                    .iter()
+                    .flat_map(|r| r.logs.iter().map(String::as_str))
+                    .chain(release.into_iter().flat_map(|r| &r.parts).flat_map(|p| &p.logs).map(String::as_str))
+                    .chain(entry.logs.iter().copied());
+                for path in paths.filter(|p| crate::manifest::check_path(p).is_ok()) {
                     collect(&install.path.join(path), &mut logs);
                 }
-                files.extend(logs.into_iter().map(|p| (name(&p, &install.path), p)));
+                let mut seen = std::collections::HashSet::new();
+                logs.sort();
+                logs.retain(|p| seen.insert(name(p, &install.path).to_lowercase()));
+                let (readable, unreadable): (Vec<PathBuf>, Vec<PathBuf>) =
+                    logs.into_iter().partition(|p| fs::File::open(p).is_ok());
+                for p in &unreadable {
+                    summary += &format!("couldn't read: {}\n", name(p, &install.path));
+                }
+                let ours: Vec<PathBuf> = entry
+                    .logs
+                    .iter()
+                    .map(|d| install.path.join(d))
+                    .filter(|d| d.is_dir())
+                    .collect();
+                clearable = readable
+                    .iter()
+                    .filter(|_| unreadable.is_empty())
+                    .filter(|p| is_cleared(p) && ours.iter().any(|d| p.starts_with(d)))
+                    .filter_map(|p| Zipped::of(p))
+                    .collect();
+                running = !games::running(entry.game_id, &install.path).is_empty();
+                files.extend(readable.into_iter().map(|p| (name(&p, &install.path), p)));
                 let record = match (&current.record, &current.records_error) {
-                    (Some(r), _) => format!("v{} (the loader ours: {})", r.version, r.loader.is_some()),
+                    (Some(r), _) => format!(
+                        "v{} (loaders: {} ours, {} kept)",
+                        r.version,
+                        r.loaders.len(),
+                        r.kept_loaders.len()
+                    ),
                     (None, Some(e)) => format!("installs.json can't be read: {e}"),
                     (None, None) => "none".into(),
                 };
+                let versions: Vec<String> = games::versions(entry.game_id, &install.path)
+                    .into_iter()
+                    .map(|(part, version)| format!("{part} {version}"))
+                    .collect();
+                let others = match (&current.others, &current.latest) {
+                    (Some(others), _) => others.summary(),
+                    (None, Some(_)) => "none found in the latest release's games".into(),
+                    (None, None) => "not looked for (no release known)".into(),
+                };
                 summary += &format!(
-                    "game folder: {} ({:?})\ngame version: {}\nmod: {:?}\ninstall record: {record}\n",
+                    "game folder: {} ({:?})\ngame version: {}\nthe latest release's games: {:?}\nmod: {:?}\ninstall record: {record}\nother mods: {others}\n",
                     install.path.display(),
                     install.store,
-                    games::exe_version(entry.game_id, entry.part, &install.path).unwrap_or_else(|| "unknown".into()),
+                    if versions.is_empty() {
+                        "unknown".into()
+                    } else {
+                        versions.join(", ")
+                    },
+                    current.parts,
                     current.state,
                 );
             }
@@ -83,7 +167,18 @@ pub async fn collect_logs(app: AppHandle, mod_id: String) -> Result<String, Stri
         write_zip(&out, &files, Some(("summary.txt", &crate::log::scrub(&summary))))?;
         log!("{}: logs collected ({} files)", entry.id, files.len());
         show(&app, &out);
-        Ok(out.display().to_string())
+        let count = clearable.len();
+        let state = app.state::<CollectedLogs>();
+        let mut collected = state.0.lock().unwrap_or_else(|e| e.into_inner());
+        collected.retain(|(id, _, _)| id != entry.id);
+        if let Some(install) = &current.install {
+            collected.push((entry.id.to_string(), install.path.clone(), clearable));
+        }
+        Ok(Collected {
+            path: out.display().to_string(),
+            clearable: count,
+            running,
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -118,11 +213,75 @@ pub async fn backup_saves(app: AppHandle, mod_id: String, install: Option<PathBu
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+pub async fn clear_logs(app: AppHandle, mod_id: String) -> Result<Cleared, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let entry = catalog_entry(&mod_id)?;
+        let taken = {
+            let state = app.state::<CollectedLogs>();
+            let mut collected = state.0.lock().unwrap_or_else(|e| e.into_inner());
+            let at = collected.iter().position(|(id, _, _)| id == entry.id);
+            at.map(|at| collected.remove(at))
+        };
+        let Some((_, folder, logs)) = taken else {
+            return Err("Collect the logs first: only logs that are in a zip are cleared.".into());
+        };
+        if !games::running(entry.game_id, &folder).is_empty() {
+            let state = app.state::<CollectedLogs>();
+            state
+                .0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((entry.id.to_string(), folder, logs));
+            return Err("The game is running. Close it, then clear the logs.".into());
+        }
+        let Cleared { cleared, kept, changed } = clear(&folder, &logs);
+        log!(
+            "{}: logs cleared ({cleared} deleted, {kept} couldn't be, {changed} written to since)",
+            entry.id
+        );
+        Ok(Cleared { cleared, kept, changed })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn is_cleared(path: &Path) -> bool {
+    path.extension()
+        .and_then(|x| x.to_str())
+        .is_some_and(|x| x.eq_ignore_ascii_case(CLEARED_EXTENSION))
+}
+
+fn clear(folder: &Path, logs: &[Zipped]) -> Cleared {
+    let mut done = Cleared {
+        cleared: 0,
+        kept: 0,
+        changed: 0,
+    };
+    let Ok(root) = folder.canonicalize() else { return done };
+    for log in logs {
+        let inside = log.path.canonicalize().is_ok_and(|p| p.starts_with(&root));
+        if !inside || !is_cleared(&log.path) || !fs::symlink_metadata(&log.path).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        if Zipped::of(&log.path).as_ref() != Some(log) {
+            log!("logs: {} stays: written to since the zip", name(&log.path, folder));
+            done.changed += 1;
+            continue;
+        }
+        match fs::remove_file(&log.path) {
+            Ok(()) => done.cleared += 1,
+            Err(e) => {
+                log!("logs: {} stays: {e}", name(&log.path, folder));
+                done.kept += 1;
+            }
+        }
+    }
+    done
+}
+
 fn catalog_entry(mod_id: &str) -> Result<&'static CatalogEntry, String> {
-    Ok(CATALOG
-        .iter()
-        .find(|e| e.id == mod_id && !e.coming_later)
-        .ok_or("no such mod")?)
+    Ok(CATALOG.iter().find(|e| e.id == mod_id).ok_or("no such mod")?)
 }
 
 fn name(path: &Path, root: &Path) -> String {
@@ -133,14 +292,18 @@ fn name(path: &Path, root: &Path) -> String {
 }
 
 fn collect(path: &Path, files: &mut Vec<PathBuf>) {
+    if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return;
+    }
     if path.is_dir() {
         for entry in fs::read_dir(path).into_iter().flatten().flatten() {
             collect(&entry.path(), files);
         }
-    } else if path
-        .extension()
-        .and_then(|x| x.to_str())
-        .is_some_and(|x| LOG_EXTENSIONS.contains(&x.to_ascii_lowercase().as_str()))
+    } else if path.is_file()
+        && path
+            .extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| LOG_EXTENSIONS.contains(&x.to_ascii_lowercase().as_str()))
     {
         files.push(path.to_path_buf());
     }
@@ -239,6 +402,43 @@ mod tests {
             .unwrap();
         assert!(back == text, "the log came back changed");
         assert!(zip.by_name("summary.txt").is_ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn clearing_deletes_only_the_zipped_log_files_as_they_were() {
+        let dir = std::env::temp_dir().join(format!("mf-launcher-clear-{}", std::process::id()));
+        let game = dir.join("game");
+        let mecoop = game.join("Game/ME2/Binaries/Win64/MECoop");
+        fs::create_dir_all(&mecoop).unwrap();
+        for f in ["dump.log", "loader.log", "old.log", "name.txt"] {
+            fs::write(mecoop.join(f), f).unwrap();
+        }
+        let outside = dir.join("elsewhere.log");
+        fs::write(&outside, "x").unwrap();
+        let later = mecoop.join("later.log");
+
+        let mut logs = Vec::new();
+        for path in CATALOG[0].logs {
+            collect(&game.join(path), &mut logs);
+        }
+        logs.sort();
+        assert_eq!(logs.len(), 4, "{logs:?}");
+        let zipped: Vec<Zipped> = logs
+            .iter()
+            .chain([&outside])
+            .filter(|p| is_cleared(p))
+            .filter_map(|p| Zipped::of(p))
+            .collect();
+        fs::write(&later, "new").unwrap();
+        fs::write(mecoop.join("dump.log"), "dump.log and a new session").unwrap();
+
+        let done = clear(&game, &zipped);
+        assert_eq!((done.cleared, done.kept, done.changed), (2, 0, 1));
+        assert!(!mecoop.join("loader.log").exists() && !mecoop.join("old.log").exists());
+        assert!(mecoop.join("dump.log").exists(), "written to since the zip: kept");
+        assert!(mecoop.join("name.txt").exists(), "a .txt is the mod's settings: kept");
+        assert!(later.exists() && outside.exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

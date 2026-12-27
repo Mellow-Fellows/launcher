@@ -44,7 +44,6 @@ impl Origin {
 pub struct Want {
     pub mod_id: &'static str,
     pub game_id: &'static str,
-    pub part: &'static str,
     pub bare_tags: bool,
     pub installed: Vec<semver::Version>,
 }
@@ -54,7 +53,6 @@ impl Want {
         Want {
             mod_id: entry.id,
             game_id: entry.game_id,
-            part: entry.part,
             bare_tags: entry.bare_tags,
             installed: Vec::new(),
         }
@@ -162,14 +160,18 @@ pub fn judge(
     if manifest.mod_id != want.mod_id {
         return Err(rejected(format!("a release of {}", manifest.mod_id), true));
     }
-    if manifest.game.id != want.game_id {
+    if manifest.game_id != want.game_id {
         return Err(rejected(
-            format!("for the game {}, not {}", manifest.game.id, want.game_id),
+            format!("for the game {}, not {}", manifest.game_id, want.game_id),
             true,
         ));
     }
-    if manifest.game.part != want.part {
-        return Err(rejected(format!("for {}, not {}", manifest.game.part, want.part), true));
+    let known = |part: &str| crate::games::is_part(&manifest.game_id, part);
+    if let Some(p) = manifest.parts.iter().find(|p| !known(&p.part)) {
+        return Err(rejected(
+            format!("for {}, which this launcher doesn't know", p.part),
+            false,
+        ));
     }
     if seen.contains(&manifest.version) {
         return Err(rejected(format!("a second release {}", manifest.version), false));
@@ -288,8 +290,8 @@ mod tests {
             r#"{{"schema": 1, "mod": "{mod_id}", "version": "{version}", "channel": "stable",
                 "released": "2026-10-28", "commit": "{c}", "source": "https://example.invalid/",
                 "game": {{"id": "me-le", "part": "ME1"}},
-                "builds": [{{"version": "1", "files": [{{"path": "Game/a.exe", "sha256": "{h}"}}]}}],
-                "loader": null, "files": [{{"path": "Game/m.dll", "sha256": "{h}", "size": 3, "url": "m.dll"}}]}}"#,
+                "builds": [{{"version": "1", "files": [{{"path": "Game/ME1/a.exe", "sha256": "{h}"}}]}}],
+                "loader": null, "files": [{{"path": "Game/ME1/m.dll", "sha256": "{h}", "size": 3, "url": "m.dll"}}]}}"#,
             c = "0".repeat(40),
             h = "a".repeat(64)
         )
@@ -298,7 +300,6 @@ mod tests {
     const WANT: Want = Want {
         mod_id: "x",
         game_id: "me-le",
-        part: "ME1",
         bare_tags: true,
         installed: Vec::new(),
     };
@@ -351,7 +352,7 @@ mod tests {
             ("1.3.0", "{ not json".to_string()),
             (
                 "1.4.0",
-                manifest("1.4.0", "x").replace("\"schema\": 1", "\"schema\": 2"),
+                manifest("1.4.0", "x").replace("\"schema\": 1", "\"schema\": 3"),
             ),
             ("1.5.0", manifest("1.4.0", "x")),
         ];
@@ -390,27 +391,39 @@ mod tests {
 
     #[test]
     fn a_tag_gives_this_mods_version() {
-        let me2 = Want::of(CATALOG.iter().find(|e| e.id == "me2-coop").unwrap());
-        assert_eq!(tag("me2-coop-v0.1.0", &me2), Tag::Ours(Some("0.1.0".parse().unwrap())));
-        assert_eq!(tag("v0.1.0", &me2), Tag::Other);
-        assert_eq!(tag("me-coop-v0.1.0", &me2), Tag::Other);
-        assert_eq!(tag("0.1.0", &me2), Tag::Unknown(Some("0.1.0".parse().unwrap())));
-        let me1 = Want::of(&CATALOG[0]);
+        let me = Want::of(&CATALOG[0]);
         assert_eq!(
-            tag("v0.2.0-test.1", &me1),
+            tag("v0.2.0-test.1", &me),
             Tag::Ours(Some("0.2.0-test.1".parse().unwrap()))
         );
-        assert_eq!(tag("me-coop-v0.2.0", &me1), Tag::Ours(Some("0.2.0".parse().unwrap())));
-        assert_eq!(tag("me2-coop-v0.1.0", &me1), Tag::Other);
-        assert_eq!(tag("vnext", &me1), Tag::Ours(None));
+        assert_eq!(tag("me-coop-v0.2.0", &me), Tag::Ours(Some("0.2.0".parse().unwrap())));
+        assert_eq!(tag("vnext", &me), Tag::Ours(None));
+        assert_eq!(tag("0.1.0", &me), Tag::Unknown(Some("0.1.0".parse().unwrap())));
+        let other = Want {
+            mod_id: "other",
+            bare_tags: false,
+            ..Want::of(&CATALOG[0])
+        };
+        assert_eq!(tag("other-v0.1.0", &other), Tag::Ours(Some("0.1.0".parse().unwrap())));
+        assert_eq!(tag("v0.1.0", &other), Tag::Other);
+        assert_eq!(tag("me-coop-v0.1.0", &other), Tag::Other);
     }
 
     #[test]
-    fn another_parts_release_is_foreign() {
-        let mut raw: serde_json::Value = serde_json::from_str(&manifest("1.0.0", "x")).unwrap();
+    fn a_part_this_launcher_doesnt_know_is_skipped() {
+        let text = manifest("1.0.0", "x");
+        for part in ["ME1", "ME2", "ME3"] {
+            let mut raw: serde_json::Value =
+                serde_json::from_str(&text.replace("Game/ME1/", &format!("Game/{part}/"))).unwrap();
+            raw["game"]["part"] = part.into();
+            assert!(judge(&raw, &WANT, false, false, &HashSet::new()).is_ok(), "{part}");
+        }
+        let mut raw: serde_json::Value = serde_json::from_str(&text).unwrap();
         raw["game"]["part"] = "ME2".into();
+        assert!(judge(&raw, &WANT, false, false, &HashSet::new()).is_err());
+        raw["game"]["part"] = "ME4".into();
         let e = judge(&raw, &WANT, false, false, &HashSet::new()).err().unwrap();
-        assert!(e.foreign, "{e}");
+        assert!(!e.foreign, "ours, for a newer launcher: {e}");
     }
 
     #[test]
@@ -425,11 +438,14 @@ mod tests {
         assert!(!fetched.found.is_empty() && fetched.skipped == 0);
         for m in fetched.found.iter().map(|f| &f.manifest) {
             println!(
-                "{} {:?} {} files, {} bytes",
+                "{} {:?} {}",
                 m.version,
                 m.channel,
-                m.files.len(),
-                m.size()
+                m.parts
+                    .iter()
+                    .map(|p| format!("{}: {} files, {} bytes", p.part, p.files.len(), p.size()))
+                    .collect::<Vec<_>>()
+                    .join("; ")
             );
         }
     }

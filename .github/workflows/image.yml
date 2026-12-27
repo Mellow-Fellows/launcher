@@ -1,0 +1,75 @@
+# Keeps the build image in this repository's cache, for the release workflow. The image is built from build/ by
+# build/rebuild.sh, as everywhere, and saved from main: a cache saved by a tag's run would be that tag's alone (GitHub scopes
+# caches to the ref, and every release is a new tag), while one saved from the default branch is read by every tag's run. Each
+# export updates main, so this runs then: it builds and saves the image when build/'s files changed, and otherwise reads the
+# cache once, which restarts GitHub's seven days without use after which a cache is dropped. It also runs twice a week, so the
+# entry outlives a quiet stretch between releases.
+#
+# The image is never published (it holds Microsoft's Windows runtime and SDK), and this cache is no way around that: a pull
+# request's workflow could read it, so no outside contributor's workflow runs here without our approval (Settings › Actions),
+# and we give none. The monthly rebuild (rebuild.yml) never uses the cache: it checks that the image can still be built.
+name: Build image
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '41 5 * * 1,4'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  image:
+    name: Build or keep the build image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Image tag
+        id: image
+        run: |
+          tag=$(build/rebuild.sh --image-tag HEAD)
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          echo "key=build-image-ubuntu-24.04-${tag#*:}" >>"$GITHUB_OUTPUT"
+
+      - name: Restore the image
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: image.tar
+          key: ${{ steps.image.outputs.key }}
+
+      - name: Build the image
+        if: steps.restore.outputs.cache-hit != 'true'
+        env:
+          TAG: ${{ steps.image.outputs.tag }}
+        run: build/rebuild.sh --image HEAD && docker save -o image.tar "$TAG"
+
+      - name: Save the image
+        if: steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: image.tar
+          key: ${{ steps.image.outputs.key }}
+
+      - name: Summary
+        env:
+          HIT: ${{ steps.restore.outputs.cache-hit }}
+          KEY: ${{ steps.image.outputs.key }}
+        run: |
+          if [[ "$HIT" == true ]]; then echo "### $KEY: in the cache, kept"; else echo "### $KEY: built and saved"; fi \
+            >>"$GITHUB_STEP_SUMMARY"

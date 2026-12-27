@@ -12,11 +12,11 @@ use crate::catalog::{CATALOG, CatalogEntry};
 use crate::games::{self, Install};
 use crate::github::GitHub;
 use crate::install;
-use crate::manifest::{Channel, Manifest};
+use crate::manifest::{Channel, Manifest, part_folder};
 use crate::record::{InstallRecord, Records};
 use crate::settings::{self, Settings, SettingsState};
 use crate::source::{CheckError, Failing, Fetched, LocalDir, Origin, ReleaseSource, Want};
-use crate::state::{self, ModState};
+use crate::state::{self, ModState, PartState};
 
 #[derive(Clone)]
 pub struct ModReleases {
@@ -286,6 +286,8 @@ pub struct Current {
     pub record: Option<InstallRecord>,
     pub records_error: Option<String>,
     pub others: Option<state::OtherMods>,
+    pub new_others: Option<state::OtherMods>,
+    pub parts: Vec<(String, PartState)>,
     pub running: bool,
     pub state: Option<Card>,
     pub tests_hidden: bool,
@@ -318,15 +320,27 @@ pub fn current(sources: &Sources, settings: &Settings, entry: &'static CatalogEn
             &install.path,
             list.as_deref().map_or(&[], Vec::as_slice),
             latest,
+            record.as_ref(),
         ))),
         (Some(install), None, Some(record)) => Some(Card::Recorded(state::from_record(&install.path, record))),
         _ => None,
     };
     let running = install
         .as_ref()
-        .is_some_and(|i| games::running(entry.game_id, entry.part, &i.path));
+        .is_some_and(|i| touches_running(entry.game_id, &i.path, latest.as_ref(), record.as_ref()));
+    let parts = match (&install, &latest) {
+        (Some(install), Some(latest)) => state::parts(&install.path, latest)
+            .into_iter()
+            .map(|(part, state)| (part.part.clone(), state))
+            .collect(),
+        _ => Vec::new(),
+    };
     let others = match (&install, &latest) {
         (Some(install), Some(latest)) => Some(state::other_mods(&install.path, latest, record.as_ref())),
+        _ => None,
+    };
+    let new_others = match (&install, &latest) {
+        (Some(install), Some(latest)) => Some(state::other_mods_in_new_parts(&install.path, latest, record.as_ref())),
         _ => None,
     };
     Current {
@@ -336,10 +350,26 @@ pub fn current(sources: &Sources, settings: &Settings, entry: &'static CatalogEn
         record,
         records_error,
         others: others.filter(state::OtherMods::any),
+        new_others: new_others.filter(state::OtherMods::any),
+        parts,
         running,
         state,
         tests_hidden,
     }
+}
+
+pub fn touches_running(game: &str, install: &Path, release: Option<&Manifest>, record: Option<&InstallRecord>) -> bool {
+    let running = games::running(game, install);
+    touches(&running, release, record)
+}
+
+fn touches(running: &[&str], release: Option<&Manifest>, record: Option<&InstallRecord>) -> bool {
+    running.iter().any(|part| {
+        let folder = format!("Game/{part}");
+        let mut parts = release.into_iter().flat_map(|r| &r.parts);
+        let mut files = record.into_iter().flat_map(|r| &r.files);
+        parts.any(|p| p.part == *part) || files.any(|f| part_folder(&f.path) == folder)
+    })
 }
 
 pub fn pick_install(
@@ -348,7 +378,7 @@ pub fn pick_install(
     picked: Option<&PathBuf>,
     recorded: impl Fn(&Path) -> bool,
 ) -> Option<Install> {
-    let supported = |i: &Install| latest.is_some_and(|l| state::supported_build(&i.path, l).is_some());
+    let supported = |i: &Install| latest.is_some_and(|l| !state::supported(&i.path, l).is_empty());
     let pick = picked
         .and_then(|p| installs.iter().position(|i| games::same_folder(&i.path, p)))
         .or_else(|| installs.iter().position(|i| supported(i) && recorded(&i.path)))
@@ -368,18 +398,26 @@ pub struct LibraryEntry {
     description: &'static str,
     about: &'static str,
     disclaimer: &'static str,
-    coming_later: bool,
     check: Check,
     last_checked: Option<u64>,
     latest: Option<Release>,
     install: Option<Install>,
     game_version: Option<String>,
+    games: Vec<GamePart>,
     state: Option<Card>,
     others: Option<state::OtherMods>,
+    new_others: Option<state::OtherMods>,
     running: bool,
-    next: &'static str,
+    next: String,
     saves: bool,
     tests_hidden: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GamePart {
+    title: &'static str,
+    state: PartState,
 }
 
 #[derive(Debug, Serialize)]
@@ -402,13 +440,17 @@ pub struct Release {
     size: u64,
 }
 
-impl From<&Manifest> for Release {
-    fn from(m: &Manifest) -> Release {
+impl Release {
+    fn of(m: &Manifest, install: Option<&Install>) -> Release {
+        let here: u64 = install.map_or(0, |i| state::supported(&i.path, m).iter().map(|s| s.part.size()).sum());
         Release {
             version: m.version.to_string(),
             channel: m.channel,
             released: m.released.clone(),
-            size: m.size(),
+            size: match here {
+                0 => m.parts.iter().map(crate::manifest::Part::size).sum(),
+                size => size,
+            },
         }
     }
 }
@@ -420,18 +462,17 @@ pub async fn library(app: AppHandle, refresh: bool) -> Result<Vec<LibraryEntry>,
         let sources = app.state::<Sources>();
         CATALOG
             .iter()
-            .map(|entry| match entry.coming_later {
-                true => library_entry(entry, None),
-                false => library_entry(entry, Some(current(&sources, &settings, entry, refresh))),
-            })
+            .map(|entry| library_entry(entry, current(&sources, &settings, entry, refresh)))
             .collect()
     })
     .await
     .map_err(|e| e.to_string())
 }
 
-fn library_entry(entry: &'static CatalogEntry, current: Option<Current>) -> LibraryEntry {
-    let mut result = LibraryEntry {
+fn library_entry(entry: &'static CatalogEntry, current: Current) -> LibraryEntry {
+    let install = current.install.as_ref();
+    let ModReleases { list, check } = current.releases;
+    LibraryEntry {
         id: entry.id,
         name: entry.name,
         game: entry.game,
@@ -439,40 +480,46 @@ fn library_entry(entry: &'static CatalogEntry, current: Option<Current>) -> Libr
         description: entry.description,
         about: entry.about,
         disclaimer: entry.disclaimer,
-        coming_later: entry.coming_later,
-        check: Check::NotChecked,
-        last_checked: None,
-        latest: None,
-        install: None,
-        game_version: None,
-        state: None,
-        others: None,
-        running: false,
-        next: entry.next,
-        saves: false,
-        tests_hidden: false,
-    };
-    let Some(current) = current else {
-        return result;
-    };
-    let ModReleases { list, check } = current.releases;
-    result.last_checked = list.filter(|_| !matches!(check, Check::Done)).map(|l| l.checked);
-    result.check = check;
-    result.latest = current.latest.as_ref().map(Release::from);
-    result.game_version = current
-        .install
-        .as_ref()
-        .and_then(|i| games::exe_version(entry.game_id, entry.part, &i.path));
-    result.saves = current
-        .install
-        .as_ref()
-        .is_some_and(|i| games::has_saves(entry.game_id, i));
-    result.install = current.install;
-    result.state = current.state;
-    result.others = current.others;
-    result.running = current.running;
-    result.tests_hidden = current.tests_hidden;
-    result
+        last_checked: list.filter(|_| !matches!(check, Check::Done)).map(|l| l.checked),
+        check,
+        latest: current.latest.as_ref().map(|m| Release::of(m, install)),
+        game_version: install.and_then(|i| game_version(entry.game_id, &i.path, &current.parts)),
+        games: current
+            .parts
+            .iter()
+            .map(|(part, state)| GamePart {
+                title: games::title(entry.game_id, part),
+                state: *state,
+            })
+            .collect(),
+        next: entry.next.replace("{games}", &games_text(entry, &current.parts)),
+        saves: install.is_some_and(|i| games::has_saves(entry.game_id, i)),
+        install: current.install,
+        state: current.state,
+        others: current.others,
+        new_others: current.new_others,
+        running: current.running,
+        tests_hidden: current.tests_hidden,
+    }
+}
+
+fn game_version(game: &str, install: &Path, parts: &[(String, PartState)]) -> Option<String> {
+    let of = |wanted: PartState| parts.iter().find(|(_, state)| *state == wanted);
+    match of(PartState::Supported).or_else(|| of(PartState::NotSupported)) {
+        Some((part, _)) => games::exe_version(game, part, install),
+        None if !parts.is_empty() => None,
+        None => games::versions(game, install).into_iter().next().map(|(_, v)| v),
+    }
+}
+
+fn games_text(entry: &CatalogEntry, parts: &[(String, PartState)]) -> String {
+    let here = parts.iter().filter(|(_, state)| *state == PartState::Supported);
+    let titles: Vec<&str> = here.map(|(part, _)| games::title(entry.game_id, part)).collect();
+    match titles.as_slice() {
+        [] => entry.game_title.into(),
+        [one] => (*one).into(),
+        [first @ .., last] => format!("{} or {last}", first.join(", ")),
+    }
 }
 
 #[derive(Serialize)]
@@ -481,14 +528,22 @@ pub struct Details {
     entry: LibraryEntry,
     notes: Vec<Notes>,
     files: Vec<FileInfo>,
-    loader: Option<LoaderInfo>,
+    loaders: Vec<LoaderInfo>,
     commit: Option<String>,
     source: Option<String>,
     game_build: Option<String>,
     saves: Option<String>,
-    restores_loader: bool,
+    restores_loader: Restores,
     recorded: Option<String>,
     loader_gone: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Restores {
+    None,
+    Some,
+    All,
 }
 
 #[derive(Serialize)]
@@ -522,10 +577,7 @@ struct LoaderInfo {
 #[tauri::command]
 pub async fn details(app: AppHandle, mod_id: String) -> Result<Details, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let entry = CATALOG
-            .iter()
-            .find(|e| e.id == mod_id && !e.coming_later)
-            .ok_or("no such mod")?;
+        let entry = CATALOG.iter().find(|e| e.id == mod_id).ok_or("no such mod")?;
         let settings = app.state::<SettingsState>().get();
         let current = current(&app.state::<Sources>(), &settings, entry, false);
         let releases = current.releases.list.as_ref().map(|l| l.releases.clone());
@@ -537,24 +589,28 @@ pub async fn details(app: AppHandle, mod_id: String) -> Result<Details, String> 
                 .as_ref()
                 .and_then(|i| games::saves_dir(entry.game_id, i))
                 .map(|p| p.display().to_string()),
-            restores_loader: install
-                .as_ref()
-                .is_some_and(|i| install::restores_loader(&i.path, current.record.as_ref(), &listed[..])),
+            restores_loader: {
+                let ours = current.record.as_ref().map_or(0, |r| r.loaders.len());
+                let restored = install.as_ref().map_or(0, |i| {
+                    install::restored_loaders(&i.path, current.record.as_ref(), &listed[..]).len()
+                });
+                match restored {
+                    0 => Restores::None,
+                    n if n < ours => Restores::Some,
+                    _ => Restores::All,
+                }
+            },
             recorded: current.record.as_ref().map(|r| r.version.clone()),
             loader_gone: install.as_ref().is_some_and(|i| {
-                current
-                    .record
-                    .as_ref()
-                    .and_then(|r| r.loader.as_ref())
-                    .is_some_and(|l| {
-                        let at = |p: &str| state::sha256_file(&i.path.join(p)).ok();
-                        at(&l.path).is_some_and(|h| h != l.sha256 && Some(&h) == at(&l.original).as_ref())
-                    })
+                current.record.iter().flat_map(|r| &r.loaders).any(|l| {
+                    let at = |p: &str| state::sha256_file(&i.path.join(p)).ok();
+                    at(&l.path).is_some_and(|h| h != l.sha256 && Some(&h) == at(&l.original).as_ref())
+                })
             }),
-            entry: library_entry(entry, Some(current)),
+            entry: library_entry(entry, current),
             notes: Vec::new(),
             files: Vec::new(),
-            loader: None,
+            loaders: Vec::new(),
             commit: None,
             source: None,
             game_build: None,
@@ -573,9 +629,16 @@ pub async fn details(app: AppHandle, mod_id: String) -> Result<Details, String> 
                 notes: m.notes.clone(),
             })
             .collect();
-        details.files = latest
-            .files
+        let supported = install
+            .as_ref()
+            .map_or_else(Vec::new, |i| state::supported(&i.path, &latest));
+        let shown: Vec<&crate::manifest::Part> = match supported.as_slice() {
+            [] => latest.parts.iter().collect(),
+            parts => parts.iter().map(|s| s.part).collect(),
+        };
+        details.files = shown
             .iter()
+            .flat_map(|p| &p.files)
             .map(|f| FileInfo {
                 path: f.path.clone(),
                 sha256: f.sha256.clone(),
@@ -584,22 +647,28 @@ pub async fn details(app: AppHandle, mod_id: String) -> Result<Details, String> 
             .collect();
         details.commit = Some(latest.commit.clone());
         details.source = Some(latest.source.clone());
-        if let Some(install) = install {
-            let build = state::supported_build(&install.path, &latest);
-            details.game_build = build.map(|b| b.version.clone());
-            details.loader = latest.loader.as_ref().map(|l| LoaderInfo {
-                name: l.name.clone(),
-                version: l.version.clone(),
-                path: l.path.clone(),
-                original: l.original.clone(),
-                sha256: l.sha256.clone(),
-                will_install: build.is_some_and(|b| {
-                    matches!(
-                        state::loader_state(&install.path, l, b),
-                        state::LoaderState::Undone | state::LoaderState::Missing
-                    )
-                }),
-            });
+        let mut builds: Vec<&str> = supported.iter().map(|s| s.build.version.as_str()).collect();
+        builds.dedup();
+        details.game_build = (!builds.is_empty()).then(|| builds.join(", "));
+        if let Some(install) = &install {
+            let info = |part: &crate::manifest::Part| {
+                let l = part.loader.as_ref()?;
+                let build = supported.iter().find(|s| s.part.part == part.part).map(|s| s.build);
+                Some(LoaderInfo {
+                    name: l.name.clone(),
+                    version: l.version.clone(),
+                    path: l.path.clone(),
+                    original: l.original.clone(),
+                    sha256: l.sha256.clone(),
+                    will_install: build.is_some_and(|b| {
+                        matches!(
+                            state::loader_state(&install.path, l, b),
+                            state::LoaderState::Undone | state::LoaderState::Missing
+                        )
+                    }),
+                })
+            };
+            details.loaders = shown.iter().filter_map(|p| info(p)).collect();
         }
         Ok(details)
     })
@@ -644,7 +713,7 @@ pub async fn games(app: AppHandle) -> Result<GamesPage, String> {
         let sources = app.state::<Sources>();
         let records = Records::load(sources.dir.join("installs.json")).ok();
         let mut installs: Vec<GameInstall> = Vec::new();
-        for entry in CATALOG.iter().filter(|e| !e.coming_later) {
+        for entry in CATALOG {
             let releases = sources.releases(entry, &settings, false);
             let latest = releases
                 .list
@@ -667,9 +736,7 @@ pub async fn games(app: AppHandle) -> Result<GamesPage, String> {
             )
             .map(|i| i.path);
             for install in found {
-                let supported = latest
-                    .as_ref()
-                    .map(|l| state::supported_build(&install.path, l).is_some());
+                let supported = latest.as_ref().map(|l| !state::supported(&install.path, l).is_empty());
                 let is_picked = picked.as_ref() == Some(&install.path);
                 let is_recorded = recorded(&install.path);
                 if let Some(known) = installs.iter_mut().find(|i| i.path == install.path) {
@@ -685,7 +752,10 @@ pub async fn games(app: AppHandle) -> Result<GamesPage, String> {
                 installs.push(GameInstall {
                     game_title: entry.game_title,
                     store: install.store,
-                    version: games::exe_version(entry.game_id, entry.part, &install.path),
+                    version: games::versions(entry.game_id, &install.path)
+                        .into_iter()
+                        .next()
+                        .map(|(_, v)| v),
                     chosen: settings.folders.iter().any(|f| f == &install.path),
                     picked: is_picked,
                     recorded: is_recorded,
@@ -709,7 +779,6 @@ pub async fn games(app: AppHandle) -> Result<GamesPage, String> {
 pub fn add_folder(app: AppHandle, path: PathBuf) -> Result<(), String> {
     let root = CATALOG
         .iter()
-        .filter(|e| !e.coming_later)
         .find_map(|e| games::root_of(e.game_id, &path))
         .ok_or("That folder doesn't hold any of the games our mods are for.")?;
     app.state::<SettingsState>().update(|s| {
@@ -730,7 +799,6 @@ pub async fn pick_install_for_mods(app: AppHandle, path: PathBuf) -> Result<(), 
         let settings = app.state::<SettingsState>().get();
         let game = CATALOG
             .iter()
-            .filter(|e| !e.coming_later)
             .find(|e| games::find(e.game_id, &settings.folders).iter().any(|i| i.path == path))
             .ok_or("That isn't one of the installs we found.")?;
         log!("{}: the mods go into {}", game.game_id, path.display());
@@ -811,10 +879,10 @@ mod tests {
                     let raw = serde_json::json!({
                         "schema": 1, "mod": want.mod_id, "version": version, "channel": "stable",
                         "released": "2026-10-28", "commit": "0".repeat(40), "source": "https://example.invalid/",
-                        "game": {"id": want.game_id, "part": want.part},
-                        "builds": [{"version": "1", "files": [{"path": "Game/a.exe", "sha256": "a".repeat(64)}]}],
+                        "game": {"id": want.game_id, "part": "ME1"},
+                        "builds": [{"version": "1", "files": [{"path": "Game/ME1/a.exe", "sha256": "a".repeat(64)}]}],
                         "loader": null,
-                        "files": [{"path": "Game/m.dll", "sha256": "a".repeat(64), "size": 3, "url": "m.dll"}]
+                        "files": [{"path": "Game/ME1/m.dll", "sha256": "a".repeat(64), "size": 3, "url": "m.dll"}]
                     });
                     Found {
                         manifest: Manifest::from_value(&raw).unwrap(),
@@ -939,6 +1007,67 @@ mod tests {
     }
 
     #[test]
+    fn a_running_game_counts_when_the_mod_is_in_it_or_goes_into_it() {
+        let part = |p: &str| {
+            serde_json::json!({
+                "part": p, "loader": null, "files": [],
+                "builds": [{"version": "1", "files": [{"path": format!("Game/{p}/x.exe"), "sha256": "a".repeat(64)}]}]
+            })
+        };
+        let release = |parts: &[&str]| {
+            let raw = serde_json::json!({
+                "schema": 2, "mod": "me-coop", "version": "2.0.0", "channel": "stable", "released": "2026-12-22",
+                "commit": "", "source": "", "game": {"id": "me-le"},
+                "parts": parts.iter().map(|p| part(p)).collect::<Vec<_>>()
+            });
+            Manifest::from_value(&raw).unwrap()
+        };
+        let record = InstallRecord {
+            version: "1.0.0".into(),
+            files: vec![crate::manifest::KnownFile {
+                path: "Game/ME3/Binaries/Win64/ASI/M.asi".into(),
+                sha256: String::new(),
+            }],
+            loaders: Vec::new(),
+            dirs: Vec::new(),
+            logs: Vec::new(),
+            game: Vec::new(),
+            kept_loaders: Vec::new(),
+        };
+        let all = release(&["ME1", "ME2", "ME3"]);
+        assert!(
+            touches(&["ME3"], Some(&all), None),
+            "ME3 runs during an install into it"
+        );
+        let one = release(&["ME1"]);
+        assert!(!touches(&["ME3"], Some(&one), None), "a game the release leaves alone");
+        assert!(!touches(&["ME3"], None, None));
+        assert!(touches(&["ME3"], None, Some(&record)));
+        assert!(touches(&["ME2", "ME3"], Some(&one), Some(&record)));
+        assert!(!touches(&[], Some(&all), Some(&record)));
+    }
+
+    #[test]
+    fn the_games_a_release_goes_into_are_named() {
+        let state = |parts: &[(&str, PartState)]| -> Vec<(String, PartState)> {
+            parts.iter().map(|(p, s)| (p.to_string(), *s)).collect()
+        };
+        let text = |parts: &[(&str, PartState)]| games_text(me_coop(), &state(parts));
+        use PartState::{NotSupported, NotThere, Supported};
+        assert_eq!(text(&[]), "Mass Effect Legendary Edition");
+        assert_eq!(text(&[("ME1", Supported)]), "Mass Effect 1");
+        assert_eq!(
+            text(&[("ME1", Supported), ("ME2", NotThere), ("ME3", Supported)]),
+            "Mass Effect 1 or Mass Effect 3"
+        );
+        assert_eq!(
+            text(&[("ME1", Supported), ("ME2", Supported), ("ME3", Supported)]),
+            "Mass Effect 1, Mass Effect 2 or Mass Effect 3"
+        );
+        assert_eq!(text(&[("ME1", NotSupported)]), "Mass Effect Legendary Edition");
+    }
+
+    #[test]
     fn a_check_that_reads_no_good_release_fails() {
         let none = || Fetched {
             found: Vec::new(),
@@ -1025,8 +1154,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mf-launcher-library-here-{}", std::process::id()));
         let sources = Sources::new(dir);
         let settings = Settings::default();
-        for entry in CATALOG.iter().filter(|e| !e.coming_later) {
-            let result = library_entry(entry, Some(current(&sources, &settings, entry, true)));
+        for entry in CATALOG {
+            let result = library_entry(entry, current(&sources, &settings, entry, true));
             println!("{}", serde_json::to_string_pretty(&result).unwrap());
         }
         let _ = std::fs::remove_dir_all(&sources.dir);

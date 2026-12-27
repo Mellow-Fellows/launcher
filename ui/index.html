@@ -123,19 +123,6 @@
   </article>
 </template>
 
-<template id="tpl-modcard-later">
-  <article class="modcard modcard--later">
-    <div class="modcard__art" aria-hidden="true">
-      <div class="art__ghost"><span></span><span></span></div>
-    </div>
-    <div class="modcard__body">
-      <div class="modcard__top"><span class="modcard__game" data-field="game"></span><span class="tag tag--later"><span class="tag__dot"></span>Coming later</span></div>
-      <h2 class="modcard__title" data-field="name"></h2>
-      <p class="modcard__desc" data-field="description"></p>
-    </div>
-  </article>
-</template>
-
 <template id="tpl-progress">
   <div class="progress-inline">
     <div class="progress-inline__row"><span data-field="label"></span><span class="mono" data-field="percent"></span></div>
@@ -193,7 +180,8 @@
           <dt>Installed</dt><dd class="mono" data-field="installed"></dd>
           <dt>Latest</dt><dd class="mono is-latest" data-field="latest"></dd>
           <dt>Your game</dt><dd data-field="gameVersion"></dd>
-          <dt data-field="othersLabel" hidden>Other mods</dt><dd class="is-warn" data-field="others" hidden></dd>
+          <dt data-field="gamesLabel" hidden>Games</dt><dd data-field="games" hidden></dd>
+          <dt data-field="othersLabel" hidden>Other mods</dt><dd data-field="others" hidden></dd>
         </dl>
         <hr class="divider">
         <div class="link-list">
@@ -246,6 +234,21 @@
   </div>
 </template>
 
+<template id="tpl-dialog-clear-logs">
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-clear-logs">
+    <div class="dialog__head">
+      <span class="banner__icon banner__icon--info banner__icon--tilted"><svg class="ico ico--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-archive"></use></svg></span>
+      <h2 class="dialog__title" id="dlg-clear-logs">Clear the logs?</h2>
+    </div>
+    <p class="dialog__body" data-field="body"></p>
+    <p class="dialog__body">Your saves and the mod's settings stay.</p>
+    <div class="dialog__foot">
+      <button class="btn btn--ghost" type="button" data-field="cancel">Keep them</button>
+      <button class="btn btn--primary" type="button" data-field="confirm">Clear the logs</button>
+    </div>
+  </div>
+</template>
+
 <template id="tpl-dialog-permission">
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-perm">
     <div class="dialog__head">
@@ -268,7 +271,7 @@
       <span class="banner__icon banner__icon--info"><svg class="ico ico--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-save"></use></svg></span>
       <h2 class="dialog__title" id="dlg-backup">Back up your saves first?</h2>
     </div>
-    <p class="dialog__body"><span data-field="name"></span> uses the host's saves: in co-op, your game may get your partner's. A backup keeps yours safe. It goes to your Downloads folder.</p>
+    <p class="dialog__body"><span data-field="name"></span> plays on the host's saves in co-op. A backup keeps yours safe. It goes to your Downloads folder.</p>
     <div class="dialog__foot">
       <button class="btn btn--ghost" type="button" data-field="cancel">Cancel</button>
       <button class="btn btn--ghost" type="button" data-field="skip">Install without</button>
@@ -280,16 +283,17 @@
 <template id="tpl-dialog-others">
   <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dlg-others">
     <div class="dialog__head">
-      <span class="banner__icon banner__icon--warn"><svg class="ico ico--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-alert"></use></svg></span>
+      <span class="banner__icon banner__icon--info"><svg class="ico ico--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-info"></use></svg></span>
       <h2 class="dialog__title" id="dlg-others">Your game has other mods</h2>
     </div>
     <p class="dialog__body">We found <span data-field="what"></span>.</p>
-    <p class="dialog__body" data-field="blocked" hidden>We can't install <span data-field="blockedName"></span> next to that loader: it isn't one we know how to keep as it is.</p>
-    <p class="dialog__body"><span data-field="name"></span> is made for an unmodded game: other mods will most likely break co-op, or make your game play differently from your partner's.</p>
-    <p class="dialog__body">For co-op, start from a clean game: <span data-field="advice"></span>.</p>
+    <p class="dialog__body" data-field="blocked" hidden>We can't install <span data-field="blockedName"></span> like this: the ASI loader there isn't set up in a way we can keep. To install it, first <span data-field="blockedAdvice"></span>.</p>
+    <p class="dialog__body" data-field="maybe"><span data-field="name"></span> might work with them, but we haven't tested that yet. Mods with their own menus and other ASI mods will most likely cause trouble.</p>
+    <p class="dialog__body" data-field="same">Everyone you play with needs the exact same mods, down to their version. We don't check that for you.</p>
+    <p class="dialog__body" data-field="trouble">If something doesn't work, try it without them: <span data-field="advice"></span>.</p>
     <div class="dialog__foot">
-      <button class="btn btn--ghost" type="button" data-field="confirm">Install anyway</button>
-      <button class="btn btn--primary" type="button" data-field="cancel">Cancel</button>
+      <button class="btn btn--ghost" type="button" data-field="cancel">Cancel</button>
+      <button class="btn btn--primary" type="button" data-field="confirm">Install anyway</button>
     </div>
   </div>
 </template>

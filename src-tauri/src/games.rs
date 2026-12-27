@@ -38,8 +38,14 @@ struct GameIds {
     steam_appid: &'static str,
     ea_folder: &'static str,
     markers: &'static [&'static str],
-    exes: &'static [(&'static str, &'static str)],
+    parts: &'static [GamePart],
     saves: &'static str,
+}
+
+struct GamePart {
+    id: &'static str,
+    title: &'static str,
+    exe: &'static str,
 }
 
 fn game_ids(game: &str) -> Option<GameIds> {
@@ -53,10 +59,22 @@ fn game_ids(game: &str) -> Option<GameIds> {
                 "Game/ME3/Binaries/Win64/MassEffect3.exe",
                 "Game/Launcher/MassEffectLauncher.exe",
             ],
-            exes: &[
-                ("ME1", "Game/ME1/Binaries/Win64/MassEffect1.exe"),
-                ("ME2", "Game/ME2/Binaries/Win64/MassEffect2.exe"),
-                ("ME3", "Game/ME3/Binaries/Win64/MassEffect3.exe"),
+            parts: &[
+                GamePart {
+                    id: "ME1",
+                    title: "Mass Effect 1",
+                    exe: "Game/ME1/Binaries/Win64/MassEffect1.exe",
+                },
+                GamePart {
+                    id: "ME2",
+                    title: "Mass Effect 2",
+                    exe: "Game/ME2/Binaries/Win64/MassEffect2.exe",
+                },
+                GamePart {
+                    id: "ME3",
+                    title: "Mass Effect 3",
+                    exe: "Game/ME3/Binaries/Win64/MassEffect3.exe",
+                },
             ],
             saves: "BioWare/Mass Effect Legendary Edition/Save",
         }),
@@ -102,20 +120,32 @@ pub fn root_of(game: &str, path: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-pub fn exe(game: &str, part: &str) -> Option<&'static str> {
-    game_ids(game)?
-        .exes
-        .iter()
-        .find(|(p, _)| *p == part)
-        .map(|(_, exe)| *exe)
+fn part_of(game: &str, part: &str) -> Option<&'static GamePart> {
+    game_ids(game)?.parts.iter().find(|p| p.id == part)
+}
+
+pub fn is_part(game: &str, part: &str) -> bool {
+    part_of(game, part).is_some()
+}
+
+pub fn title(game: &str, part: &str) -> &'static str {
+    part_of(game, part).map_or("", |p| p.title)
 }
 
 pub fn exe_version(game: &str, part: &str, install: &Path) -> Option<String> {
-    pe_version(&fs::read(install.join(exe(game, part)?)).ok()?)
+    pe_version(&fs::read(install.join(part_of(game, part)?.exe)).ok()?)
 }
 
-pub fn running(game: &str, part: &str, install: &Path) -> bool {
-    exe(game, part).is_some_and(|exe| crate::running::running(install, exe))
+pub fn versions(game: &str, install: &Path) -> Vec<(&'static str, String)> {
+    let parts = game_ids(game).map_or(&[][..], |ids| ids.parts);
+    let version = |p: &GamePart| exe_version(game, p.id, install).map(|v| (p.id, v));
+    parts.iter().filter_map(version).collect()
+}
+
+pub fn running(game: &str, install: &Path) -> Vec<&'static str> {
+    let parts = game_ids(game).map_or(&[][..], |ids| ids.parts);
+    let runs = |p: &&GamePart| crate::running::running(install, p.exe);
+    parts.iter().filter(runs).map(|p| p.id).collect()
 }
 
 fn pe_version(data: &[u8]) -> Option<String> {
@@ -590,12 +620,17 @@ mod tests {
     }
 
     #[test]
-    fn each_part_has_its_exe() {
-        assert_eq!(exe("me-le", "ME1"), Some("Game/ME1/Binaries/Win64/MassEffect1.exe"));
-        assert_eq!(exe("me-le", "ME2"), Some("Game/ME2/Binaries/Win64/MassEffect2.exe"));
-        assert_eq!(exe("me-le", "ME4"), None);
+    fn the_parts_of_a_game() {
+        assert!(["ME1", "ME2", "ME3"].iter().all(|p| is_part("me-le", p)));
+        assert!(!is_part("me-le", "ME4") && !is_part("another", "ME1"));
+        assert_eq!(title("me-le", "ME3"), "Mass Effect 3");
+        let ids = game_ids("me-le").unwrap();
+        for part in ids.parts {
+            assert!(part.exe.starts_with(&format!("Game/{}/", part.id)), "{}", part.id);
+            assert!(ids.markers.contains(&part.exe), "{}", part.id);
+        }
         for e in crate::catalog::CATALOG {
-            assert!(exe(e.game_id, e.part).is_some(), "{}", e.id);
+            assert!(game_ids(e.game_id).is_some(), "{}", e.id);
         }
     }
 

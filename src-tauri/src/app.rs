@@ -50,11 +50,7 @@ pub async fn get_settings(app: AppHandle) -> Result<SettingsView, String> {
             test_builds: s.test_builds,
             developer: s.developer,
             private_repos: s.private_repos,
-            mods: CATALOG
-                .iter()
-                .filter(|e| !e.coming_later)
-                .map(|e| ModName { id: e.id, name: e.name })
-                .collect(),
+            mods: CATALOG.iter().map(|e| ModName { id: e.id, name: e.name }).collect(),
             has_token: matches!(settings::token(), Ok(Some(_))),
             token_store: TokenStore {
                 name: settings::credential_store_name(),
@@ -155,7 +151,7 @@ pub async fn open_folder(app: AppHandle, which: String, mod_id: Option<String>) 
             "game" => {
                 let entry = CATALOG
                     .iter()
-                    .find(|e| Some(e.id) == mod_id.as_deref() && !e.coming_later)
+                    .find(|e| Some(e.id) == mod_id.as_deref())
                     .ok_or("no such mod")?;
                 let settings = app.state::<SettingsState>().get();
                 library::current(&app.state::<Sources>(), &settings, entry, false)

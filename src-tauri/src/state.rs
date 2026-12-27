@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::manifest::{GameBuild, Loader, Manifest};
+use crate::manifest::{GameBuild, Loader, Manifest, Part, part_folder};
 use crate::record::InstallRecord;
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -24,14 +24,46 @@ pub enum ModState {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LoaderState {
+    NotNeeded,
     Ok,
     Undone,
     Missing,
     Unknown,
-    NotNeeded,
+}
+
+pub struct Supported<'m> {
+    pub part: &'m Part,
+    pub build: &'m GameBuild,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PartState {
+    Supported,
+    NotSupported,
+    NotThere,
+}
+
+pub fn parts<'m>(game: &Path, release: &'m Manifest) -> Vec<(&'m Part, PartState)> {
+    let mut disk = Disk::new(game);
+    let state = |part: &'m Part| {
+        let state = if disk.build_of(part).is_some() {
+            PartState::Supported
+        } else if disk.is_there(part) {
+            PartState::NotSupported
+        } else {
+            PartState::NotThere
+        };
+        (part, state)
+    };
+    release.parts.iter().map(state).collect()
+}
+
+pub fn supported<'m>(game: &Path, release: &'m Manifest) -> Vec<Supported<'m>> {
+    Disk::new(game).supported(release)
 }
 
 const KNOWN_PROXIES: &[&str] = &[
@@ -72,14 +104,40 @@ impl OtherMods {
     pub fn any(&self) -> bool {
         self.loader.is_some() || !self.asi.is_empty() || !self.dlc.is_empty() || self.blocked
     }
+
+    pub fn summary(&self) -> String {
+        let mut found = Vec::new();
+        match self.loader {
+            Some(ForeignLoader::ModManager) => found.push("ME3Tweaks Mod Manager's loader".to_string()),
+            Some(ForeignLoader::Other) => found.push("another ASI loader".to_string()),
+            None => {}
+        }
+        if !self.asi.is_empty() {
+            found.push(format!("ASI plugins: {}", self.asi.join(", ")));
+        }
+        if !self.dlc.is_empty() {
+            found.push(format!("DLC mods: {}", self.dlc.join(", ")));
+        }
+        if self.blocked {
+            found.push("a loader an install can't keep".to_string());
+        }
+        found.join("; ")
+    }
 }
 
 pub fn other_mods(game: &Path, release: &Manifest, record: Option<&InstallRecord>) -> OtherMods {
-    Disk {
-        root: game,
-        hashes: HashMap::new(),
-    }
-    .other_mods(release, record)
+    Disk::new(game).other_mods(release, record)
+}
+
+pub fn other_mods_in_new_parts(game: &Path, release: &Manifest, record: Option<&InstallRecord>) -> OtherMods {
+    let mut disk = Disk::new(game);
+    let recorded = |part: &Part| {
+        let mut files = record.into_iter().flat_map(|r| &r.files);
+        files.any(|f| part.files.iter().any(|p| part_folder(&p.path) == part_folder(&f.path)))
+    };
+    let new = |part: &&Part| !recorded(part) && !part.files.iter().any(|f| game.join(&f.path).is_file());
+    let parts: Vec<&Part> = disk.supported(release).iter().map(|s| s.part).filter(new).collect();
+    disk.others_of(&parts, record)
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -93,28 +151,38 @@ pub struct Recorded {
 }
 
 pub fn from_record(install: &Path, record: &InstallRecord) -> Recorded {
-    let mut disk = Disk {
-        root: install,
-        hashes: HashMap::new(),
-    };
+    let mut disk = Disk::new(install);
+    let there: Vec<&str> = record
+        .game
+        .iter()
+        .filter(|f| install.join(&f.path).is_file())
+        .map(|f| part_folder(&f.path))
+        .collect();
+    let removed: Vec<&str> = record
+        .game
+        .iter()
+        .map(|f| part_folder(&f.path))
+        .filter(|folder| !there.is_empty() && !there.contains(folder))
+        .collect();
+    let counts = |path: &str| !removed.contains(&part_folder(path));
     let (mut missing, mut changed) = (0, 0);
-    for file in &record.files {
+    for file in record.files.iter().filter(|f| counts(&f.path)) {
         match disk.sha256(&file.path) {
             None => missing += 1,
             Some(hash) if *hash == file.sha256 => {}
             Some(_) => changed += 1,
         }
     }
-    let places = record
-        .loader
-        .as_ref()
-        .map(|l| (&l.path, &l.original, Some(&l.sha256), &l.stock))
-        .or_else(|| {
-            record
-                .kept_loader
-                .as_ref()
-                .map(|l| (&l.path, &l.original, None, &l.stock))
-        });
+    let ours = record
+        .loaders
+        .iter()
+        .map(|l| (&l.path, &l.original, Some(&l.sha256), &l.stock));
+    let kept = record
+        .kept_loaders
+        .iter()
+        .map(|l| (&l.path, &l.original, None, &l.stock));
+    let used = |path: &str| record.files.iter().any(|f| part_folder(&f.path) == part_folder(path));
+    let places = ours.chain(kept).filter(|(path, ..)| counts(path) && used(path));
     let loader = places.map(|(path, original, ours, stock)| {
         let current = disk.sha256(path).clone();
         let original = disk.sha256(original).clone();
@@ -138,9 +206,11 @@ pub fn from_record(install: &Path, record: &InstallRecord) -> Recorded {
             Some(_) => LoaderState::Unknown,
         }
     });
+    let loader = loader.max();
     let game_changed = record
         .game
         .iter()
+        .filter(|f| counts(&f.path))
         .any(|f| disk.sha256(&f.path).as_deref() != Some(f.sha256.as_str()));
     Recorded {
         version: record.version.clone(),
@@ -151,38 +221,63 @@ pub fn from_record(install: &Path, record: &InstallRecord) -> Recorded {
     }
 }
 
-pub fn read(install: &Path, releases: &[Manifest], latest: &Manifest) -> ModState {
-    let mut disk = Disk {
-        root: install,
-        hashes: HashMap::new(),
-    };
-    let Some(build) = latest.builds.iter().find(|b| disk.is_build(b, latest.loader.as_ref())) else {
+pub fn read(install: &Path, releases: &[Manifest], latest: &Manifest, record: Option<&InstallRecord>) -> ModState {
+    let mut disk = Disk::new(install);
+    let here = disk.supported(latest);
+    if here.is_empty() {
         return ModState::NotSupported;
-    };
+    }
 
+    let recorded = record.map(|r| r.version.as_str());
     let mut best: Option<(&Manifest, usize, usize, usize)> = None;
     for release in releases {
         let (mut matching, mut missing, mut changed) = (0, 0, 0);
-        for file in &release.files {
-            match disk.sha256(&file.path) {
-                None => missing += 1,
-                Some(hash) if *hash == file.sha256 => matching += 1,
-                Some(_) => changed += 1,
+        for part in &release.parts {
+            if !disk.counts(part) {
+                continue;
+            }
+            for file in &part.files {
+                match disk.sha256(&file.path) {
+                    None => missing += 1,
+                    Some(hash) if *hash == file.sha256 => matching += 1,
+                    Some(_) => changed += 1,
+                }
             }
         }
-        let present = matching + changed;
-        if present > 0 && best.is_none_or(|(_, m, _, _)| matching > m) {
+        let ours = |r: &Manifest| recorded == Some(r.version.to_string().as_str());
+        let better = |(r, m, mis, ch): (&Manifest, usize, usize, usize)| {
+            let rank = |ours: bool, wrong: usize| (ours, std::cmp::Reverse(wrong));
+            matching > m
+                || matching == m && matching > 0 && rank(ours(release), missing + changed) > rank(ours(r), mis + ch)
+        };
+        if matching + changed > 0 && best.is_none_or(better) {
             best = Some((release, matching, missing, changed));
         }
     }
-    let Some((installed, matching, missing, changed)) = best else {
+    let Some((installed, matching, missing, mut changed)) = best else {
         return ModState::NotInstalled;
     };
-    let known = matching > 0;
-    let loader = match if known { &installed.loader } else { &latest.loader } {
-        Some(loader) => disk.loader(loader, build),
-        None => LoaderState::NotNeeded,
+    let listed = |path: &str| installed.parts.iter().flat_map(|p| &p.files).any(|f| f.path == path);
+    let game_there = |path: &str| {
+        let game = record.into_iter().flat_map(|r| &r.game);
+        let of_part: Vec<_> = game.filter(|f| part_folder(&f.path) == part_folder(path)).collect();
+        of_part.is_empty() || of_part.iter().any(|f| install.join(&f.path).is_file())
     };
+    let ours = record.into_iter().flat_map(|r| &r.files);
+    changed += ours
+        .filter(|f| !listed(&f.path) && install.join(&f.path).is_file() && game_there(&f.path))
+        .count();
+    let known = matching > 0;
+    let mut loader = LoaderState::NotNeeded;
+    for part in &if known { installed } else { latest }.parts {
+        let Some(l) = part.loader.as_ref().filter(|_| disk.counts(part)) else {
+            continue;
+        };
+        let build = here.iter().find(|s| s.part.part == part.part).map(|s| s.build);
+        if let Some(build) = build.or_else(|| disk.build_of(part)) {
+            loader = loader.max(disk.loader(l, build));
+        }
+    }
     let update = (known && latest.version > installed.version).then(|| latest.version.to_string());
     ModState::Installed {
         version: known.then(|| installed.version.to_string()),
@@ -198,7 +293,36 @@ struct Disk<'a> {
     hashes: HashMap<String, Option<String>>,
 }
 
-impl Disk<'_> {
+impl<'a> Disk<'a> {
+    fn new(root: &'a Path) -> Disk<'a> {
+        Disk {
+            root,
+            hashes: HashMap::new(),
+        }
+    }
+
+    fn build_of<'m>(&mut self, part: &'m Part) -> Option<&'m GameBuild> {
+        part.builds.iter().find(|b| self.is_build(b, part.loader.as_ref()))
+    }
+
+    fn supported<'m>(&mut self, release: &'m Manifest) -> Vec<Supported<'m>> {
+        let parts = release.parts.iter();
+        parts
+            .filter_map(|part| self.build_of(part).map(|build| Supported { part, build }))
+            .collect()
+    }
+
+    fn is_there(&self, part: &Part) -> bool {
+        let loader = part.loader.as_ref().map(|l| &l.path);
+        let mut files = part.builds.iter().flat_map(|b| &b.files);
+        files.any(|f| Some(&f.path) != loader && self.root.join(&f.path).is_file())
+    }
+
+    fn counts(&mut self, part: &Part) -> bool {
+        self.build_of(part).is_some()
+            || self.is_there(part) && part.files.iter().any(|f| self.root.join(&f.path).is_file())
+    }
+
     fn sha256(&mut self, path: &str) -> &Option<String> {
         let root = self.root;
         self.hashes
@@ -207,17 +331,36 @@ impl Disk<'_> {
     }
 
     fn other_mods(&mut self, release: &Manifest, record: Option<&InstallRecord>) -> OtherMods {
+        let mut parts: Vec<&Part> = self.supported(release).iter().map(|s| s.part).collect();
+        if parts.is_empty() {
+            parts = release.parts.iter().collect();
+        }
+        self.others_of(&parts, record)
+    }
+
+    fn others_of(&mut self, parts: &[&Part], record: Option<&InstallRecord>) -> OtherMods {
+        let mut others = OtherMods::default();
+        for part in parts {
+            self.others_in(part, record, &mut others);
+        }
+        others.asi.sort();
+        others.asi.dedup();
+        others.dlc.sort();
+        others.dlc.dedup();
+        others
+    }
+
+    fn others_in(&mut self, part: &Part, record: Option<&InstallRecord>, others: &mut OtherMods) {
         let game = self.root;
         let ours = |path: &Path| {
-            let mut files = release.files.iter().map(|f| &f.path);
+            let mut files = part.files.iter().map(|f| &f.path);
             let mut recorded = record.into_iter().flat_map(|r| r.files.iter().map(|f| &f.path));
             files.any(|f| game.join(f) == path) || recorded.any(|f| game.join(f) == path)
         };
-        let mut others = OtherMods::default();
-        if let Some(loader) = &release.loader {
+        if let Some(loader) = &part.loader {
             let current = self.sha256(&loader.path).clone();
             let original = self.sha256(&loader.original).clone();
-            let stocks: Vec<&str> = release
+            let stocks: Vec<&str> = part
                 .builds
                 .iter()
                 .flat_map(|b| &b.files)
@@ -228,19 +371,20 @@ impl Disk<'_> {
                 hash == loader.sha256
                     || stocks.contains(&hash)
                     || KNOWN_PROXIES.contains(&hash)
-                    || record.and_then(|r| r.loader.as_ref()).is_some_and(|l| l.sha256 == hash)
+                    || record
+                        .into_iter()
+                        .flat_map(|r| &r.loaders)
+                        .any(|l| l.path == loader.path && l.sha256 == hash)
             };
-            others.loader = if original.as_deref() == Some(ENHANCED_BINK) {
-                Some(ForeignLoader::ModManager)
+            if original.as_deref() == Some(ENHANCED_BINK) {
+                others.loader = Some(ForeignLoader::ModManager);
             } else if current.as_deref().is_some_and(|c| !plain(c))
                 || original.as_deref().is_some_and(|o| !stocks.contains(&o))
             {
-                Some(ForeignLoader::Other)
-            } else {
-                None
-            };
-            let build = release.builds.iter().find(|b| self.is_build(b, Some(loader)));
-            others.blocked = build.is_some_and(|b| self.loader(loader, b) == LoaderState::Unknown);
+                others.loader.get_or_insert(ForeignLoader::Other);
+            }
+            let build = self.build_of(part);
+            others.blocked |= build.is_some_and(|b| self.loader(loader, b) == LoaderState::Unknown);
             if let Some(dir) = game.join(&loader.path).parent().map(|p| p.join("ASI")) {
                 for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
                     let path = entry.path();
@@ -251,7 +395,7 @@ impl Disk<'_> {
                 }
             }
         }
-        let dlc = game.join("Game").join(&release.game.part).join("BioGame").join("DLC");
+        let dlc = game.join("Game").join(&part.part).join("BioGame").join("DLC");
         for entry in fs::read_dir(dlc).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             let path = entry.path();
@@ -262,9 +406,6 @@ impl Disk<'_> {
                 others.dlc.push(name);
             }
         }
-        others.asi.sort();
-        others.dlc.sort();
-        others
     }
 
     fn is_build(&mut self, build: &GameBuild, loader: Option<&Loader>) -> bool {
@@ -311,23 +452,8 @@ impl Disk<'_> {
     }
 }
 
-pub fn supported_build<'m>(game: &Path, release: &'m Manifest) -> Option<&'m GameBuild> {
-    let mut disk = Disk {
-        root: game,
-        hashes: HashMap::new(),
-    };
-    release
-        .builds
-        .iter()
-        .find(|b| disk.is_build(b, release.loader.as_ref()))
-}
-
 pub fn loader_state(game: &Path, loader: &Loader, build: &GameBuild) -> LoaderState {
-    Disk {
-        root: game,
-        hashes: HashMap::new(),
-    }
-    .loader(loader, build)
+    Disk::new(game).loader(loader, build)
 }
 
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
@@ -341,7 +467,7 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manifest::{Channel, Game, KnownFile, ModFile};
+    use crate::manifest::{Channel, KnownFile, ModFile};
 
     const EXE: &str = "Game/Win64/Game.exe";
     const BINK: &str = "Game/Win64/bink2w64.dll";
@@ -355,46 +481,45 @@ mod tests {
 
     fn release(version: &str) -> Manifest {
         Manifest {
-            schema: 1,
             mod_id: "x".into(),
             version: version.parse().unwrap(),
             channel: Channel::Stable,
             released: "2026-10-28".into(),
             commit: "0".repeat(40),
             source: String::new(),
-            game: Game {
-                id: "me-le".into(),
+            game_id: "me-le".into(),
+            parts: vec![Part {
                 part: "ME1".into(),
-            },
-            builds: vec![GameBuild {
-                version: "1".into(),
-                files: vec![
-                    KnownFile {
-                        path: EXE.into(),
-                        sha256: hash("exe"),
-                    },
-                    KnownFile {
-                        path: BINK.into(),
-                        sha256: hash("stock bink"),
-                    },
-                ],
-            }],
-            loader: Some(Loader {
-                name: "proxy".into(),
-                version: "1".into(),
-                path: BINK.into(),
-                original: BINK_ORIGINAL.into(),
-                sha256: hash("our proxy"),
-                url: String::new(),
-            }),
-            files: vec![ModFile {
-                path: MOD.into(),
-                sha256: hash(&format!("mod {version}")),
-                size: 1,
-                url: String::new(),
+                builds: vec![GameBuild {
+                    version: "1".into(),
+                    files: vec![
+                        KnownFile {
+                            path: EXE.into(),
+                            sha256: hash("exe"),
+                        },
+                        KnownFile {
+                            path: BINK.into(),
+                            sha256: hash("stock bink"),
+                        },
+                    ],
+                }],
+                loader: Some(Loader {
+                    name: "proxy".into(),
+                    version: "1".into(),
+                    path: BINK.into(),
+                    original: BINK_ORIGINAL.into(),
+                    sha256: hash("our proxy"),
+                    url: String::new(),
+                }),
+                files: vec![ModFile {
+                    path: MOD.into(),
+                    sha256: hash(&format!("mod {version}")),
+                    size: 1,
+                    url: String::new(),
+                }],
+                logs: Vec::new(),
             }],
             notes: String::new(),
-            logs: Vec::new(),
         }
     }
 
@@ -406,7 +531,7 @@ mod tests {
             fs::write(path, data).unwrap();
         }
         let releases = [release("1.3.0"), release("1.2.0")];
-        let state = read(&root, &releases, &releases[0]);
+        let state = read(&root, &releases, &releases[0], None);
         fs::remove_dir_all(&root).unwrap();
         state
     }
@@ -425,6 +550,26 @@ mod tests {
             loader,
             update: update.map(Into::into),
         }
+    }
+
+    #[test]
+    fn the_summary_names_every_other_mod() {
+        let mut others = OtherMods {
+            loader: Some(ForeignLoader::ModManager),
+            asi: vec!["ASIManager.asi".into(), "B.asi".into()],
+            dlc: vec!["DLC_MOD_A".into()],
+            blocked: false,
+        };
+        assert_eq!(
+            others.summary(),
+            "ME3Tweaks Mod Manager's loader; ASI plugins: ASIManager.asi, B.asi; DLC mods: DLC_MOD_A"
+        );
+        others = OtherMods {
+            loader: Some(ForeignLoader::Other),
+            blocked: true,
+            ..OtherMods::default()
+        };
+        assert_eq!(others.summary(), "another ASI loader; a loader an install can't keep");
     }
 
     #[test]
@@ -503,16 +648,16 @@ mod tests {
                 path: MOD.into(),
                 sha256: hash("mod 1.2.0"),
             }],
-            loader: Some(RecordedLoader {
+            loaders: vec![RecordedLoader {
                 path: BINK.into(),
                 original: BINK_ORIGINAL.into(),
                 sha256: hash("our proxy"),
                 stock: String::new(),
-            }),
+            }],
             dirs: Vec::new(),
             logs: Vec::new(),
             game: Vec::new(),
-            kept_loader: None,
+            kept_loaders: Vec::new(),
         };
         let state = from_record(&root, &record);
         let _ = fs::remove_dir_all(&root);
@@ -553,18 +698,18 @@ mod tests {
                 path: MOD.into(),
                 sha256: hash("mod 1.2.0"),
             }],
-            loader: None,
+            loaders: Vec::new(),
             dirs: Vec::new(),
             logs: Vec::new(),
             game: vec![KnownFile {
                 path: EXE.into(),
                 sha256: hash("exe"),
             }],
-            kept_loader: Some(crate::record::KeptLoader {
+            kept_loaders: vec![crate::record::KeptLoader {
                 path: BINK.into(),
                 original: BINK_ORIGINAL.into(),
                 stock: String::new(),
-            }),
+            }],
         };
         let state = from_record(&root, &record);
         assert!(state.game_changed);
@@ -629,7 +774,7 @@ mod tests {
         disk.hashes.insert(BINK.into(), Some(KNOWN_PROXIES[9].into()));
         disk.hashes.insert(BINK_ORIGINAL.into(), Some(ENHANCED_BINK.into()));
         assert_eq!(
-            disk.loader(release.loader.as_ref().unwrap(), &release.builds[0]),
+            disk.loader(release.parts[0].loader.as_ref().unwrap(), &release.parts[0].builds[0]),
             LoaderState::Ok,
             "a loader we know: reused as it is"
         );
@@ -639,11 +784,11 @@ mod tests {
         assert_eq!(others.dlc, ["DLC_MOD_Something"]);
         assert!(!others.blocked);
         disk.hashes.insert(BINK.into(), Some(hash("someone's proxy")));
-        let state = disk.loader(release.loader.as_ref().unwrap(), &release.builds[0]);
+        let state = disk.loader(release.parts[0].loader.as_ref().unwrap(), &release.parts[0].builds[0]);
         assert_eq!(state, LoaderState::Unknown);
         assert!(disk.other_mods(&release, None).blocked);
         disk.hashes.insert(BINK.into(), Some(hash("stock bink")));
-        let state = disk.loader(release.loader.as_ref().unwrap(), &release.builds[0]);
+        let state = disk.loader(release.parts[0].loader.as_ref().unwrap(), &release.parts[0].builds[0]);
         assert_eq!(
             state,
             LoaderState::Unknown,
@@ -669,12 +814,12 @@ mod tests {
         fs::create_dir_all(root.join("Game/ME1/BioGame/DLC/xDLC_MOD_Off")).unwrap();
         assert!(!other_mods(&root, &release("1.3.0"), None).any());
         let mut two_builds = release("1.3.0");
-        let mut other = two_builds.builds[0].clone();
+        let mut other = two_builds.parts[0].builds[0].clone();
         other.files[1].sha256 = hash("another build's bink");
-        two_builds.builds.insert(0, other);
+        two_builds.parts[0].builds.insert(0, other);
         assert!(!other_mods(&root, &two_builds, None).any());
         let mut newer_pin = release("1.3.0");
-        newer_pin.loader.as_mut().unwrap().sha256 = KNOWN_PROXIES[11].into();
+        newer_pin.parts[0].loader.as_mut().unwrap().sha256 = KNOWN_PROXIES[11].into();
         let mut disk = Disk {
             root: &root,
             hashes: HashMap::new(),

@@ -149,7 +149,6 @@ mod tests {
     const WANT: Want = Want {
         mod_id: "x",
         game_id: "me-le",
-        part: "ME1",
         bare_tags: true,
         installed: Vec::new(),
     };
@@ -166,9 +165,9 @@ mod tests {
             "schema": 1, "mod": "x", "version": version, "channel": "stable",
             "released": "2026-10-28", "commit": "0".repeat(40), "source": "https://example.invalid/",
             "game": {"id": "me-le", "part": "ME1"},
-            "builds": [{"version": "1", "files": [{"path": "Game/a.exe", "sha256": "a".repeat(64)}]}],
+            "builds": [{"version": "1", "files": [{"path": "Game/ME1/a.exe", "sha256": "a".repeat(64)}]}],
             "loader": null,
-            "files": [{"path": "Game/m.dll", "sha256": "a".repeat(64), "size": 3, "url": "m.dll"}],
+            "files": [{"path": "Game/ME1/m.dll", "sha256": "a".repeat(64), "size": 3, "url": "m.dll"}],
             "aFieldOfANewerLauncher": true
         });
         Found {

@@ -16,8 +16,8 @@ async function loadLibrary(refresh) {
   }
   libraryLoaded = true;
   const waiting = libraryEntries.filter((e) => {
-    const view = e.comingLater ? null : cardView(e);
-    return view && view.action && ['update', 'repair'].includes(view.action[3]);
+    const view = cardView(e);
+    return view.action && ['update', 'repair'].includes(view.action[3]);
   }).length;
   const badge = document.getElementById('update-count');
   badge.hidden = waiting === 0;
@@ -55,7 +55,7 @@ async function checkAgain(button) {
 }
 
 function showCheckProblem(entries) {
-  const failed = entries.find((e) => !e.comingLater && e.check && e.check.kind === 'failed');
+  const failed = entries.find((e) => e.check && e.check.kind === 'failed');
   if (!failed || checkProblemDismissed) {
     clearNotices('check');
     return;
@@ -100,23 +100,33 @@ function othersText(others, names = true) {
   return listText(parts);
 }
 
-function confirmOthers(entry) {
-  const others = entry.others;
+function othersFor(entry, action) {
+  if (action === 'uninstall') return null;
+  return action === 'install' ? entry.others : entry.newOthers;
+}
+
+function confirmOthers(entry, action) {
+  const others = othersFor(entry, action);
   const advice = [];
   if (others.loader === 'modManager' || others.dlc.length) {
     advice.push("remove the mods in ME3Tweaks Mod Manager, or restore your game from its backup");
   }
   if (others.asi.length && others.loader !== 'modManager') advice.push("take the other .asi files out of the game's ASI folder");
-  if (others.loader === 'other') advice.push(STORE_FIX[entry.install.store] ?? 'verify or repair the game in its store');
+  const storeFix = STORE_FIX[entry.install.store] ?? 'verify or repair the game in its store';
+  if (others.loader === 'other') advice.push(storeFix);
   return confirmDialog('tpl-dialog-others', (fields) => {
-    fields.what.textContent = othersText(others);
+    fields.what.textContent = othersText(others) || "an ASI loader without the game's own file it needs";
     fields.name.textContent = entry.name;
     fields.advice.textContent = advice.join('; ');
     if (others.blocked) {
       fields.blocked.hidden = false;
       fields.blockedName.textContent = entry.name;
-      fields.confirm.remove();
+      fields.blockedAdvice.textContent = others.loader === 'modManager'
+        ? 'set it up again in ME3Tweaks Mod Manager, or restore your game from its backup' : storeFix;
+      for (const field of [fields.maybe, fields.same, fields.trouble, fields.confirm]) field.remove();
       fields.cancel.textContent = 'OK';
+    } else {
+      fields.confirm.textContent = `${ACTION_LABELS[action]} anyway`;
     }
   });
 }
@@ -196,7 +206,7 @@ function cardView(entry) {
   }
   if (state.update) {
     return { tag: ['info', 'Update available'],
-      line: [span('mono', `v${state.version} → v${state.update}`), span('dot-sep', '·'), `Your co-op partner needs v${state.update} too.`],
+      line: [span('mono', `v${state.version} → v${state.update}`), span('dot-sep', '·'), `Your friends need v${state.update} too.`],
       action: ['primary', 'download', 'Update', 'update'] };
   }
   const verified = span('verified', '');
@@ -219,13 +229,6 @@ function runningView(view) {
 }
 
 function renderCard(entry) {
-  if (entry.comingLater) {
-    const { root, fields } = clone('tpl-modcard-later');
-    fields.game.textContent = entry.game;
-    fields.name.textContent = entry.name;
-    fields.description.textContent = entry.description;
-    return root;
-  }
   const { root, fields } = clone('tpl-modcard');
   const view = entry.running ? runningView(cardView(entry)) : cardView(entry);
   if (entry.running) root.dataset.running = '';
@@ -239,7 +242,12 @@ function renderCard(entry) {
   fields.state.append(...view.line);
   if (entry.others && entry.state && entry.state.kind !== 'gameNotFound') {
     if (view.line.length) fields.state.append(span('dot-sep', '·'));
-    fields.state.append(span('is-warn', 'Other mods found'));
+    fields.state.append(span('', 'Other mods found'));
+  }
+  const patched = entry.games.filter((g) => g.state === 'notSupported').map((g) => g.title);
+  if (patched.length && entry.games.some((g) => g.state === 'supported')) {
+    if (fields.state.hasChildNodes()) fields.state.append(span('dot-sep', '·'));
+    fields.state.append(span('is-warn', `${listText(patched)}: version not supported yet`));
   }
   setAction(fields.action, fields.actionIcon, fields.actionText, view.action, (action) =>
     runAction(entry, action, { tag: fields.tag, tagText: fields.tagText, replace: fields.state, hide: [fields.actions] }));
@@ -269,6 +277,7 @@ function setAction(button, iconUse, text, action, run) {
 }
 
 const ACTION_TAGS = { install: 'Installing', update: 'Updating', repair: 'Repairing', uninstall: 'Uninstalling' };
+const ACTION_LABELS = { install: 'Install', update: 'Update', repair: 'Repair' };
 const ACTION_FAILED = {
   install: "The install didn't go through.",
   update: "The update didn't go through.",
@@ -280,34 +289,37 @@ const STEPS = { download: 'Downloading', check: 'Checking the files', loader: 'S
 let running = false;
 
 async function haveAccess(entry, action) {
-  let need;
-  try {
-    need = await call('check_access', { modId: entry.id, action, install: seenInstall(entry) });
-  } catch (error) {
-    showError(ACTION_FAILED[action], error);
-    return false;
-  }
-  if (!need) return true;
-  if (!need.canGrant) {
-    showError(ACTION_FAILED[action], `The launcher can't write to ${need.path}. Make that folder writable for your user.`);
-    return false;
-  }
-  const confirmed = await confirmDialog('tpl-dialog-permission', (fields) => {
-    fields.path.textContent = need.path;
-  });
-  if (!confirmed) return false;
-  try {
-    await call('grant_access', { modId: entry.id, action, install: seenInstall(entry) });
-    return true;
-  } catch (error) {
-    if (String(error) !== 'cancelled') showError("Windows didn't give the permission.", error);
-    return false;
+  const asked = [];
+  for (;;) {
+    let need;
+    try {
+      need = await call('check_access', { modId: entry.id, action, install: seenInstall(entry) });
+    } catch (error) {
+      showError(ACTION_FAILED[action], error);
+      return false;
+    }
+    if (!need) return true;
+    if (!need.canGrant || asked.includes(need.path)) {
+      showError(ACTION_FAILED[action], `The launcher can't write to ${need.path}. Make that folder writable for your user.`);
+      return false;
+    }
+    asked.push(need.path);
+    const confirmed = await confirmDialog('tpl-dialog-permission', (fields) => {
+      fields.path.textContent = need.path;
+    });
+    if (!confirmed) return false;
+    try {
+      await call('grant_access', { modId: entry.id, action, install: seenInstall(entry) });
+    } catch (error) {
+      if (String(error) !== 'cancelled') showError("Windows didn't give the permission.", error);
+      return false;
+    }
   }
 }
 
 function aim(entry, action) {
-  const view = entry.comingLater ? null : cardView(entry);
-  if (!view || !view.action || view.action[3] !== action) return null;
+  const view = cardView(entry);
+  if (!view.action || view.action[3] !== action) return null;
   const version = action === 'repair' ? entry.state && entry.state.version : entry.latest && entry.latest.version;
   return `${action} ${version} ${seenInstall(entry)}`;
 }
@@ -368,7 +380,7 @@ async function runAction(entry, action, ui) {
     }
     entry = fresh;
   }
-  if (action === 'install' && entry.others && !(await confirmOthers(entry))) {
+  if (othersFor(entry, action) && !(await confirmOthers(entry, action))) {
     running = false;
     if (checkedFirst) await route();
     return;
@@ -443,7 +455,7 @@ function showDone(entry, action, backup) {
   const version = action === 'repair' && fresh.state && fresh.state.version ? fresh.state.version : latest && latest.version;
   const title = { install: `Installed v${version}.`, update: `Updated to v${version}.`, repair: 'Repaired.' }[action];
   const text = [`You're all set. ${fresh.next}`];
-  if (version) text.push(`Playing with a partner? Make sure they're on v${version} too.`);
+  if (version) text.push(`Playing with friends? Make sure they're on v${version} too.`);
   if (backup) text.push(`Your saves are backed up in ${backup}.`);
   showBanner('ok', title, text.join(' '));
 }
@@ -461,13 +473,7 @@ function showFailure(entry, action, error) {
       label: 'Collect logs',
       run: async (button) => {
         button.disabled = true;
-        try {
-          const path = await call('collect_logs', { modId: entry.id });
-          showBanner('ok', 'The logs are ready.', `It's in your Downloads folder: ${path}`, { key: 'logs' });
-        } catch (logsError) {
-          showBanner('danger', "Couldn't collect the logs.", String(logsError), { key: 'logs' });
-          button.disabled = false;
-        }
+        if (!(await collectLogs(entry.id, 'logs'))) button.disabled = false;
       },
     },
   });

@@ -18,7 +18,7 @@ use crate::library::{self, Card, Check, Current, Sources};
 use crate::manifest::Manifest;
 use crate::record::Records;
 use crate::settings::SettingsState;
-use crate::state::ModState;
+use crate::state::{self, ModState};
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,10 +79,7 @@ pub async fn mod_action(
 }
 
 fn target(app: &AppHandle, mod_id: &str, seen: Option<&Path>) -> Result<(Current, Install), String> {
-    let entry = CATALOG
-        .iter()
-        .find(|e| e.id == mod_id && !e.coming_later)
-        .ok_or("no such mod")?;
+    let entry = CATALOG.iter().find(|e| e.id == mod_id).ok_or("no such mod")?;
     let settings = app.state::<SettingsState>().get();
     let current = library::current(&app.state::<Sources>(), &settings, entry, false);
     let install = current.install.clone().ok_or("the game wasn't found")?;
@@ -117,22 +114,39 @@ fn release_for(action: Action, current: &Current) -> Result<&Manifest, String> {
     })
 }
 
-fn access_dir(action: Action, current: &Current, install: &Install) -> Result<PathBuf, String> {
-    let paths = match (action, &current.record) {
-        (Action::Uninstall, Some(record)) => access::record_paths(record),
-        (Action::Uninstall, None) => match &current.latest {
-            Some(latest) => access::release_paths(latest),
-            None => {
-                return Err(
-                    "Without our install record or the mod's releases we can't tell which files are the \
-                            mod's. Check for updates, then try again."
-                        .into(),
-                );
-            }
-        },
-        _ => access::release_paths(release_for(action, current)?),
+fn access_dirs(action: Action, current: &Current, install: &Install) -> Result<Vec<PathBuf>, String> {
+    let mut paths = current.record.as_ref().map_or_else(Vec::new, access::record_paths);
+    let release = match (action, &current.record, &current.latest) {
+        (Action::Uninstall, Some(_), _) => None,
+        (Action::Uninstall, None, Some(latest)) => Some(latest),
+        (Action::Uninstall, None, None) => {
+            return Err(
+                "Without our install record or the mod's releases we can't tell which files are the \
+                        mod's. Check for updates, then try again."
+                    .into(),
+            );
+        }
+        _ => Some(release_for(action, current)?),
     };
-    Ok(access::target_dir(&install.path, &paths))
+    let mut parts: Vec<_> = release
+        .into_iter()
+        .flat_map(|r| state::supported(&install.path, r))
+        .map(|s| s.part)
+        .collect();
+    if parts.is_empty() {
+        parts = release.into_iter().flat_map(|r| &r.parts).collect();
+    }
+    if matches!(action, Action::Uninstall) && current.record.is_none() {
+        let all = current
+            .releases
+            .list
+            .iter()
+            .flat_map(|l| l.releases.iter())
+            .flat_map(|r| &r.parts);
+        parts.extend(all);
+    }
+    paths.extend(access::release_paths(&parts));
+    Ok(access::target_dirs(&install.path, &paths))
 }
 
 #[derive(Serialize)]
@@ -154,10 +168,10 @@ pub async fn check_access(
         if current.running {
             return Err(RUNNING.into());
         }
-        let dir = access_dir(action, &current, &install)?;
-        if access::writable(&dir) {
+        let dirs = access_dirs(action, &current, &install)?;
+        let Some(dir) = dirs.into_iter().find(|d| !access::writable(d)) else {
             return Ok(None);
-        }
+        };
         log!("{mod_id}: {} isn't writable; asking for permission", dir.display());
         Ok(Some(AccessNeeded {
             path: dir.display().to_string(),
@@ -180,7 +194,10 @@ pub async fn grant_access(
         if current.running {
             return Err(RUNNING.into());
         }
-        let dir = access_dir(action, &current, &install)?;
+        let dirs = access_dirs(action, &current, &install)?;
+        let Some(dir) = dirs.into_iter().find(|d| !access::writable(d)) else {
+            return Ok(());
+        };
         if let Err(e) = access::grant(&dir) {
             log!("{mod_id}: no permission for {}: {e}", dir.display());
             return Err(e);
@@ -227,8 +244,8 @@ fn run(app: &AppHandle, mod_id: &str, action: Action, seen: Option<&Path>) -> Re
     if current.running {
         return Err(RUNNING.into());
     }
-    let dir = access_dir(action, &current, &install)?;
-    if !access::writable(&dir) {
+    let dirs = access_dirs(action, &current, &install)?;
+    if let Some(dir) = dirs.iter().find(|d| !access::writable(d)) {
         return Err(format!("the launcher can't write to {}", dir.display()));
     }
     let mut records = Records::load(library::records_path(app)?)?;
@@ -257,14 +274,14 @@ fn run(app: &AppHandle, mod_id: &str, action: Action, seen: Option<&Path>) -> Re
         .as_ref()
         .and_then(|l| l.source.clone())
         .ok_or("Check for updates first.")?;
-    let (game_id, part) = game_of(mod_id);
+    let game_id = CATALOG.iter().find(|e| e.id == mod_id).map_or("", |e| e.game_id);
     let result = install::install(
         &install.path,
         source.as_ref(),
         release,
         previous.as_ref(),
         &mut |pending| {
-            if games::running(game_id, part, &install.path) {
+            if library::touches_running(game_id, &install.path, Some(release), previous.as_ref()) {
                 return Err(RUNNING.into());
             }
             log!("{mod_id}: recorded what's about to be written (v{})", pending.version);
@@ -279,13 +296,6 @@ fn run(app: &AppHandle, mod_id: &str, action: Action, seen: Option<&Path>) -> Re
     let result = result.and_then(|record| records.set(&install.path, mod_id, Some(record)));
     busy.writing.store(false, Ordering::SeqCst);
     result
-}
-
-fn game_of(mod_id: &str) -> (&'static str, &'static str) {
-    CATALOG
-        .iter()
-        .find(|e| e.id == mod_id)
-        .map_or(("", ""), |e| (e.game_id, e.part))
 }
 
 #[cfg(test)]
@@ -306,6 +316,8 @@ mod tests {
             record,
             records_error: None,
             others: None,
+            new_others: None,
+            parts: Vec::new(),
             running: false,
             state: None,
             tests_hidden: false,
@@ -322,10 +334,10 @@ mod tests {
 
     #[test]
     fn uninstall_needs_a_record_or_releases() {
-        let error = access_dir(Action::Uninstall, &current(None), &install()).unwrap_err();
+        let error = access_dirs(Action::Uninstall, &current(None), &install()).unwrap_err();
         assert!(error.contains("can't tell which files are the mod's"), "{error}");
         assert_eq!(
-            access_dir(Action::Install, &current(None), &install()).unwrap_err(),
+            access_dirs(Action::Install, &current(None), &install()).unwrap_err(),
             "Check for updates first."
         );
     }
@@ -340,19 +352,19 @@ mod tests {
                 path: "Game/Win64/ASI/Mod.asi".into(),
                 sha256: String::new(),
             }],
-            loader: Some(RecordedLoader {
+            loaders: vec![RecordedLoader {
                 path: "Game/Win64/bink2w64.dll".into(),
                 original: "Game/Win64/bink2w64_original.dll".into(),
                 sha256: String::new(),
                 stock: String::new(),
-            }),
+            }],
             dirs: vec!["Game/Win64/ASI".into()],
             logs: Vec::new(),
             game: Vec::new(),
-            kept_loader: None,
+            kept_loaders: Vec::new(),
         };
-        let dir = access_dir(Action::Uninstall, &current(Some(record)), &install).unwrap();
-        assert_eq!(dir, install.path.join("Game/Win64"));
+        let dir = access_dirs(Action::Uninstall, &current(Some(record)), &install).unwrap();
+        assert_eq!(dir, [install.path.join("Game/Win64")]);
         std::fs::remove_dir_all(&install.path).unwrap();
     }
 }

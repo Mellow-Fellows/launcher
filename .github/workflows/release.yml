@@ -101,11 +101,34 @@ jobs:
           echo "version=$version" >>"$GITHUB_OUTPUT"
           [[ "$version" == *-* ]] && echo "prerelease=true" >>"$GITHUB_OUTPUT" || echo "prerelease=false" >>"$GITHUB_OUTPUT"
 
-      # The image is built here from build/ each time (build/rebuild.sh does it when it's missing). It can't be published
-      # (Microsoft's runtime and SDK), and it isn't cached: a cache saved by a tag's run is that tag's alone (GitHub scopes
-      # caches to the ref, and every release is a new tag), and a cache this repository's default branch saved could be
-      # restored by a pull request's workflow and handed out as an artifact. REBUILD_VARIANT=1: another work path, user and
-      # job count than the export's build, so a build that depended on them would differ here.
+      # The build image: the one image.yml saved from main for these build/ files, if it's in the cache; else build/rebuild.sh
+      # builds it here, as before. Either way it's built from this repository's build/ by its own workflows, and what decides
+      # is the comparison below: a build from a wrong image can't give the export's bytes. Nothing is saved from here (a tag's
+      # cache is that tag's alone).
+      - name: Image tag
+        id: image
+        run: |
+          tag=$(build/rebuild.sh --image-tag HEAD)
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          echo "key=build-image-ubuntu-24.04-${tag#*:}" >>"$GITHUB_OUTPUT"
+
+      - name: Restore the image
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: image.tar
+          key: ${{ steps.image.outputs.key }}
+
+      - name: Load the image
+        if: steps.restore.outputs.cache-hit == 'true'
+        env:
+          KEY: ${{ steps.image.outputs.key }}
+        run: |
+          docker load -i image.tar && rm image.tar
+          echo "### The build image: $KEY, from the cache" >>"$GITHUB_STEP_SUMMARY"
+
+      # REBUILD_VARIANT=1: another work path, user and job count than the export's build, so a build that depended on them
+      # would differ here.
       - name: Build
         env:
           REBUILD_VARIANT: '1'

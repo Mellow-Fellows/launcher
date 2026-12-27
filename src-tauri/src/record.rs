@@ -10,17 +10,64 @@ use serde::{Deserialize, Serialize};
 use crate::manifest::KnownFile;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Stored", into = "Stored")]
 pub struct InstallRecord {
     pub version: String,
     pub files: Vec<KnownFile>,
-    pub loader: Option<RecordedLoader>,
+    pub loaders: Vec<RecordedLoader>,
     pub dirs: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub logs: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub game: Vec<KnownFile>,
+    pub kept_loaders: Vec<KeptLoader>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    version: String,
+    files: Vec<KnownFile>,
+    loader: Option<RecordedLoader>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    more_loaders: Vec<RecordedLoader>,
+    dirs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    logs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    game: Vec<KnownFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kept_loader: Option<KeptLoader>,
+    kept_loader: Option<KeptLoader>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    more_kept_loaders: Vec<KeptLoader>,
+}
+
+impl From<Stored> for InstallRecord {
+    fn from(s: Stored) -> InstallRecord {
+        InstallRecord {
+            version: s.version,
+            files: s.files,
+            loaders: s.loader.into_iter().chain(s.more_loaders).collect(),
+            dirs: s.dirs,
+            logs: s.logs,
+            game: s.game,
+            kept_loaders: s.kept_loader.into_iter().chain(s.more_kept_loaders).collect(),
+        }
+    }
+}
+
+impl From<InstallRecord> for Stored {
+    fn from(r: InstallRecord) -> Stored {
+        let (mut loaders, mut kept) = (r.loaders.into_iter(), r.kept_loaders.into_iter());
+        Stored {
+            version: r.version,
+            files: r.files,
+            loader: loaders.next(),
+            more_loaders: loaders.collect(),
+            dirs: r.dirs,
+            logs: r.logs,
+            game: r.game,
+            kept_loader: kept.next(),
+            more_kept_loaders: kept.collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53,8 +100,8 @@ impl Records {
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
         for record in games.values().flat_map(|mods| mods.values()) {
-            let loader = record.loader.iter().flat_map(|l| [&l.path, &l.original]);
-            let kept = record.kept_loader.iter().flat_map(|l| [&l.path, &l.original]);
+            let loader = record.loaders.iter().flat_map(|l| [&l.path, &l.original]);
+            let kept = record.kept_loaders.iter().flat_map(|l| [&l.path, &l.original]);
             let game = record.game.iter().map(|f| &f.path);
             let paths = record
                 .files
@@ -135,6 +182,36 @@ mod tests {
         assert!(record.logs.is_empty());
         assert_eq!(records.versions("me-coop"), [semver::Version::new(1, 2, 0)]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_record_with_several_loaders_comes_back_and_reads_in_an_older_launcher() {
+        let loader = |part: &str| RecordedLoader {
+            path: format!("Game/{part}/bink2w64.dll"),
+            original: format!("Game/{part}/bink2w64_original.dll"),
+            sha256: "a".into(),
+            stock: "b".into(),
+        };
+        let record = InstallRecord {
+            version: "2.0.0".into(),
+            files: Vec::new(),
+            loaders: vec![loader("ME1"), loader("ME2"), loader("ME3")],
+            dirs: Vec::new(),
+            logs: Vec::new(),
+            game: Vec::new(),
+            kept_loaders: Vec::new(),
+        };
+        let json = serde_json::to_value(&record).unwrap();
+        assert_eq!(json["loader"]["path"], "Game/ME1/bink2w64.dll");
+        assert_eq!(serde_json::from_value::<InstallRecord>(json).unwrap(), record);
+        let one = InstallRecord {
+            loaders: vec![loader("ME1")],
+            ..record
+        };
+        let json = serde_json::to_value(&one).unwrap();
+        let mut fields: Vec<&String> = json.as_object().unwrap().keys().collect();
+        fields.sort();
+        assert_eq!(fields, ["dirs", "files", "loader", "version"]);
     }
 
     #[test]

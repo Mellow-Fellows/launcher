@@ -414,14 +414,16 @@ mod tests {
             fetched.skipped
         );
         for m in fetched.found.iter().map(|f| &f.manifest) {
-            println!("  {} {:?} {} files", m.version, m.channel, m.files.len());
+            let parts: Vec<&str> = m.parts.iter().map(|p| p.part.as_str()).collect();
+            println!("  {} {:?} {}", m.version, m.channel, parts.join(", "));
         }
         if std::env::var_os("MF_GITHUB_FETCH").is_some()
             && let Some(newest) = fetched.found.first().map(|f| &f.manifest)
         {
             use sha2::{Digest, Sha256};
-            let urls = newest.files.iter().map(|f| (&f.url, &f.sha256));
-            for (url, sha256) in urls.chain(newest.loader.iter().map(|l| (&l.url, &l.sha256))) {
+            let files = newest.parts.iter().flat_map(|p| &p.files).map(|f| (&f.url, &f.sha256));
+            let loaders = newest.parts.iter().flat_map(|p| &p.loader).map(|l| (&l.url, &l.sha256));
+            for (url, sha256) in files.chain(loaders) {
                 let data = source.fetch(newest, url).unwrap();
                 let hash = format!("{:x}", Sha256::digest(&data));
                 assert_eq!(&hash, sha256, "{url}");
@@ -471,7 +473,6 @@ mod tests {
     const WANT: Want = Want {
         mod_id: "x",
         game_id: "me-le",
-        part: "ME1",
         bare_tags: true,
         installed: Vec::new(),
     };
@@ -481,9 +482,9 @@ mod tests {
             "schema": 1, "mod": "x", "version": version, "channel": "stable",
             "released": "2026-10-28", "commit": "0".repeat(40), "source": "https://example.invalid/",
             "game": {"id": "me-le", "part": "ME1"},
-            "builds": [{"version": "1", "files": [{"path": "Game/a.exe", "sha256": "a".repeat(64)}]}],
+            "builds": [{"version": "1", "files": [{"path": "Game/ME1/a.exe", "sha256": "a".repeat(64)}]}],
             "loader": null,
-            "files": [{"path": "Game/m.dll", "sha256": "a".repeat(64), "size": 3, "url": "m.dll"}]
+            "files": [{"path": "Game/ME1/m.dll", "sha256": "a".repeat(64), "size": 3, "url": "m.dll"}]
         })
     }
 
@@ -572,8 +573,8 @@ mod tests {
 
     #[test]
     fn a_bad_release_is_skipped_the_rest_listed() {
-        let mut schema2 = manifest("1.5.0");
-        schema2["schema"] = 2.into();
+        let mut newer = manifest("1.5.0");
+        newer["schema"] = 3.into();
         let mut leaves = manifest("1.4.0");
         leaves["files"][0]["path"] = "../outside.dll".into();
         let mut other_mod = manifest("1.3.1");
@@ -581,7 +582,7 @@ mod tests {
         let mut other_game = manifest("1.3.0");
         other_game["game"]["id"] = "me2-le".into();
         let mut answers = Answers::new(&[
-            ("v1.5.0", false, json(schema2)),
+            ("v1.5.0", false, json(newer)),
             ("v1.4.0", false, json(leaves)),
             ("v1.3.1", false, json(other_mod)),
             ("v1.3.0", false, json(other_game)),
@@ -829,18 +830,21 @@ mod tests {
         assert!(!sends_token("http://api.github.com/repos/a/b"));
     }
 
-    fn of(mod_id: &str) -> Want {
-        Want::of(crate::catalog::CATALOG.iter().find(|e| e.id == mod_id).unwrap())
+    fn of(mod_id: &'static str) -> Want {
+        Want {
+            mod_id,
+            bare_tags: mod_id == "me-coop",
+            ..Want::of(&crate::catalog::CATALOG[0])
+        }
     }
 
     fn release_of(mod_id: &str, version: &str) -> (String, Vec<u8>) {
         let mut raw = manifest(version);
         raw["mod"] = mod_id.into();
-        let (tag, part) = match mod_id {
-            "me-coop" => (format!("v{version}"), "ME1"),
-            _ => (format!("{mod_id}-v{version}"), "ME2"),
+        let tag = match mod_id {
+            "me-coop" => format!("v{version}"),
+            _ => format!("{mod_id}-v{version}"),
         };
-        raw["game"]["part"] = part.into();
         (tag, json(raw))
     }
 
@@ -852,29 +856,27 @@ mod tests {
     }
 
     #[test]
-    fn each_mod_reads_only_its_own_releases_from_a_shared_repository() {
+    fn a_mod_reads_only_its_own_releases_from_a_shared_repository() {
         let releases: Vec<_> = (1..=20)
             .rev()
             .flat_map(|n| {
                 [
-                    release_of("me2-coop", &format!("1.0.{n}")),
+                    release_of("other", &format!("1.0.{n}")),
                     release_of("me-coop", &format!("0.5.{n}")),
                 ]
             })
             .collect();
-        for (mod_id, installed, prefix) in [("me2-coop", "1.0.2", "1.0."), ("me-coop", "0.5.2", "0.5.")] {
-            let mut answers = answers_of(&releases, true);
-            let want = Want {
-                installed: vec![installed.parse().unwrap()],
-                ..of(mod_id)
-            };
-            let fetched = answers.read_for(&want, &Known::new()).unwrap();
-            let found = versions(&fetched);
-            assert!(found.iter().all(|v| v.starts_with(prefix)), "{mod_id}: {found:?}");
-            assert!(found.contains(&installed.to_string()), "{mod_id}: {found:?}");
-            assert_eq!(answers.downloads, 11, "{mod_id}");
-            assert_eq!((fetched.skipped, fetched.others), (0, 20), "{mod_id}");
-        }
+        let mut answers = answers_of(&releases, true);
+        let want = Want {
+            installed: vec!["1.0.2".parse().unwrap()],
+            ..of("other")
+        };
+        let fetched = answers.read_for(&want, &Known::new()).unwrap();
+        let found = versions(&fetched);
+        assert!(found.iter().all(|v| v.starts_with("1.0.")), "{found:?}");
+        assert!(found.contains(&"1.0.2".to_string()), "{found:?}");
+        assert_eq!(answers.downloads, 11);
+        assert_eq!((fetched.skipped, fetched.others), (0, 20));
     }
 
     #[test]
@@ -883,7 +885,7 @@ mod tests {
             .rev()
             .flat_map(|n| {
                 [
-                    release_of("me2-coop", &format!("1.0.{n}")),
+                    release_of("other", &format!("1.0.{n}")),
                     release_of("me-coop", &format!("0.5.{n}")),
                 ]
             })
@@ -891,7 +893,7 @@ mod tests {
         let mut answers = answers_of(&releases, true);
         let want = Want {
             installed: vec!["1.0.5".parse().unwrap()],
-            ..of("me2-coop")
+            ..of("other")
         };
         let fetched = answers.read_for(&want, &Known::new()).unwrap();
         assert!(
@@ -908,13 +910,13 @@ mod tests {
             .rev()
             .map(|n| release_of("me-coop", &format!("0.5.{n}")))
             .collect();
-        releases.push(release_of("me2-coop", "0.1.0"));
+        releases.push(release_of("other", "0.1.0"));
         let mut answers = answers_of(&releases, false);
-        let fetched = answers.read_for(&of("me2-coop"), &Known::new()).unwrap();
+        let fetched = answers.read_for(&of("other"), &Known::new()).unwrap();
         assert!(fetched.found.is_empty() && fetched.cut_off, "{fetched:?}");
         assert_eq!((answers.api, answers.downloads, fetched.others), (3, 0, 300));
         let mut answers = answers_of(&releases, true);
-        let fetched = answers.read_for(&of("me2-coop"), &Known::new()).unwrap();
+        let fetched = answers.read_for(&of("other"), &Known::new()).unwrap();
         assert_eq!(versions(&fetched), ["0.1.0"]);
         assert!(!fetched.cut_off);
         assert_eq!((answers.api, answers.downloads), (4, 1));

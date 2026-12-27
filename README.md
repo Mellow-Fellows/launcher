@@ -24,12 +24,17 @@ The launcher installs our mods, keeps them up to date, repairs them when somethi
 
 It doesn't replace your game's launcher or store. Once a mod is ready, you start your game as usual: from Steam, the EA app, or wherever you always do. No accounts, no ads, nothing to sign up for.
 
+> [!NOTE]
+> **New to modding? Then this is for you.** The launcher isn't a mod manager and won't ever be one: it only takes care of our own mods, so you can play them without knowing anything about modding.
+>
+> **Already modding your game?** Then you don't need it, and you're best off installing ME-Coop <a href="https://github.com/Mellow-Fellows/me-coop#installation">by hand</a>. If you use <a href="https://github.com/ME3Tweaks/ME3TweaksModManager">ME3Tweaks Mod Manager</a>, you most likely have the ASI loader it needs already, so you only copy our files into your game folder.
+
 ## How it works
 
 <table>
   <tr>
-    <td width="50%"><img src="media/library.png" alt="The Library: ME-Coop with an update available, ME2-Coop coming later" width="100%"></td>
-    <td><b>Your mods in one place</b><br><br>The Library shows each mod with what it needs right now: install, update, repair, or nothing at all. One button does it.</td>
+    <td width="50%"><img src="media/library.png" alt="The Library: ME-Coop with an update available" width="100%"></td>
+    <td><b>Your mods in one place</b><br><br>The Library shows each mod with what it needs right now: install, update, repair, or nothing at all. One button does it. ME-Coop is one card for all of Legendary Edition: Mass Effect 1 today, the other games once ME-Coop supports them.</td>
   </tr>
   <tr>
     <td width="50%"><img src="media/details.png" alt="ME-Coop's page: the update, its release notes and the versions" width="100%"></td>
@@ -40,7 +45,7 @@ It doesn't replace your game's launcher or store. Once a mod is ready, you start
     <td><b>One click, a few seconds</b><br><br>The launcher downloads the release, checks every file against its checksum, and only then puts it in your game folder. If anything goes wrong on the way, your game stays exactly as it was.</td>
   </tr>
   <tr>
-    <td width="50%"><img src="media/done.png" alt="Updated to v0.2.0: you're all set" width="100%"></td>
+    <td width="50%"><img src="media/done.png" alt="Updated to v1.0.2: you're all set" width="100%"></td>
     <td><b>Then go play</b><br><br>When it's done, it tells you how to check the mod works in your game. Playing with friends? It reminds you that everyone needs the same version.</td>
   </tr>
 </table>
@@ -58,7 +63,7 @@ It doesn't replace your game's launcher or store. Once a mod is ready, you start
   </tr>
   <tr>
     <td width="50%"><img src="media/other-mods.png" alt="Your game has other mods: Install anyway or Cancel" width="100%"></td>
-    <td><b>A heads-up about other mods</b><br><br>ME-Coop is made for an unmodded game. If yours has other mods (another ASI loader, ASI plugins, DLC mods), the launcher says which, explains why co-op will most likely break, and lets you decide.</td>
+    <td><b>A heads-up about other mods</b><br><br>If your game has other mods (another ASI loader, ASI plugins, DLC mods), the launcher says which ones it found and what to know: ME-Coop might work with them, but that's untested so far, and everyone you play with needs the exact same mods. Whether you install it is up to you.</td>
   </tr>
   <tr>
     <td width="50%"><img src="media/backup-saves.png" alt="Back up your saves first?" width="100%"></td>
@@ -74,7 +79,7 @@ It doesn't replace your game's launcher or store. Once a mod is ready, you start
 - **No admin rights:** it installs for your Windows user only. A game in a protected folder (the EA app's, in `C:\Program Files`) gets Windows' own permission prompt once, for that one folder, and never again.
 - **Clean uninstall:** it removes only what it added, removes the ASI loader only if it installed it and nothing else uses it, and never touches your saves.
 - **An existing ASI loader stays:** one set up by ME3Tweaks Mod Manager is reused as it is.
-- **Bug reports made easy:** "Collect logs for a bug report" puts the mod's logs, the launcher's own log and a summary of what's installed where into one zip.
+- **Bug reports made easy:** "Collect logs for a bug report" puts the mod's logs from every game of the trilogy, the launcher's own log and a summary of what's installed where (other mods it found included) into one zip. Afterwards it offers to clear the game's logs, so your next report starts fresh.
 - **Check for updates at start,** or only when you press the button: your choice in Settings.
 - **Test builds** for our testers, switched on in Settings. Things may break there.
 - **Made for the Steam Deck's screen** as well as a desktop's.
@@ -145,9 +150,9 @@ When there's a new version of the launcher, the Library says so. **Restart to up
 
 The `LICENSE.md` file is binding; this is only a summary. Builds contain third-party code under its own licenses (the Rust crates, the libraries the Linux AppImage bundles, the fonts and icons), and Windows builds contain Microsoft's Visual C++ runtime: see `THIRD-PARTY-NOTICES.txt` (also in About). The source of their LGPL, GPL and MPL parts is in the `sources-…` release each release's notes link. Rebuilding the Windows installer uses Microsoft's build tools under [Microsoft's terms](https://visualstudio.microsoft.com/license-terms/); a company may need a paid Visual Studio license.
 
-**Our tooling stays private.** We publish the launcher's own code: everything that goes into the release, and the files to build it. Our development tools (test drivers, sample releases, our export and release tooling) and our internal notes aren't part of it, and the published code has its comments stripped. We'd rather say that up front than pretend otherwise.
+**Our tooling stays private.** We publish the launcher's own code: everything that goes into the release, and the files to build it. Our development tools (test drivers, sample releases, our export and release tooling) and our internal notes aren't part of it, and the published code has its comments stripped.
 
-**Builds are reproducible.** Every release is built by GitHub Actions in this repository, from the tagged source, in a pinned build container, and it's published only if that build is byte-identical to the one we tested. Anyone can rebuild it and get byte-identical files, so a release can't contain anything the source doesn't. Each release lists its files' SHA-256 hashes, and [`build/reproduce.sh`](build/reproduce.sh) rebuilds one and compares its files for you (it needs Docker). Every month this repository rebuilds the latest release itself and opens an issue if the bytes don't match ([`rebuild.yml`](.github/workflows/rebuild.yml); GitHub pauses scheduled runs after 60 days without activity here, so a quiet stretch can skip months).
+**Builds are reproducible.** Every release is built by GitHub Actions in this repository, from the tagged source, in a pinned build container, and it's published only if that build is byte-identical to the one we tested. Anyone can rebuild it and get byte-identical files, so a release can't contain anything the source doesn't. Each release lists its files' SHA-256 hashes, and [`build/reproduce.sh`](build/reproduce.sh) rebuilds one and compares its files for you (it needs Docker). Every month this repository rebuilds the latest release itself and opens an issue if the bytes don't match ([`rebuild.yml`](.github/workflows/rebuild.yml)).
 
 **Bug reports are appreciated.** Found a bug? Open an issue with our bug report form, and attach your `launcher.log`.
 
@@ -155,9 +160,9 @@ The `LICENSE.md` file is binding; this is only a summary. Builds contain third-p
 
 <img src="media/mellow-fellows-monogram.svg" alt="Mellow Fellows logo" width="96" align="left">
 
-We're the <a href="https://www.mellow-fellows.eu">Mellow Fellows</a>: Konstantin and Dominik, two friends with 15+ years in software who simply wanted to play Mass Effect together. We built this launcher so getting our mods running is one click, not a list of steps. If you'd like to say thanks, our <a href="https://www.patreon.com/cw/MellowFellows">Patreon</a> is simply a tip jar for the fellows: a few euros a month buys us more evenings to build the next mods. Follow along on <a href="https://www.youtube.com/@MellowFellowsOfficial">YouTube</a>, or hang out with us on <a href="https://discord.gg/sKvhjmZVBW">Discord</a>.
+We're the <a href="https://www.mellow-fellows.eu">Mellow Fellows</a>: Konstantin and Dominik, two friends who simply wanted to play Mass Effect together. We built this launcher so getting our mods running is one click, not a list of steps. If you'd like to say thanks, our <a href="https://www.patreon.com/cw/MellowFellows">Patreon</a> is a completely optional tip jar. Follow along on <a href="https://www.youtube.com/@MellowFellowsOfficial">YouTube</a>, or hang out with us on <a href="https://discord.gg/sKvhjmZVBW">Discord</a>.
 
-**And yes, we use AI.** It's one of our tools, like an engine or a code editor. It doesn't do the thinking for us: the ideas, the decisions and the care that goes into everything we make are ours. It simply lets two people do more with the time we have. (Also on <a href="https://www.mellow-fellows.eu/#about-title">our website</a>.)
+We're both software engineers by trade and have been building software for over 15 years. The launcher and our mods are our own projects, so here every call is ours: what they should be, how they're built and when they're good enough to ship. AI is one of the tools we use for them, just like in our regular jobs: we write very little code by hand these days, and our work has shifted from writing code to architecting it. For two people working in their free time, projects of this size wouldn't be feasible without it.
 
 <br clear="left">
 

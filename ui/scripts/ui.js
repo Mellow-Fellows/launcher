@@ -232,3 +232,38 @@ function inline(parent, text) {
   }
   return parent;
 }
+
+async function collectLogs(modId, key = 'page') {
+  let collected;
+  try {
+    collected = await call('collect_logs', { modId });
+  } catch (error) {
+    showBanner('danger', "Couldn't collect the logs.", String(error), { key });
+    return false;
+  }
+  const where = `It's in your Downloads folder: ${collected.path}`;
+  showBanner('ok', 'The logs are ready.', where, { key });
+  if (!collected.clearable) return true;
+  if (collected.running) {
+    showBanner('ok', 'The logs are ready.', `${where}. To clear the game's logs afterwards, close the game and collect them again.`, { key });
+    return true;
+  }
+  const clear = await confirmDialog('tpl-dialog-clear-logs', (dialog) => {
+    dialog.body.textContent = collected.clearable === 1
+      ? 'The zip has a copy of the game log. Clear it now, so your next bug report has only what happens from here on?'
+      : `The zip has a copy of the ${collected.clearable} game logs. Clear them now, so your next bug report has only what happens from here on?`;
+  });
+  if (!clear) return true;
+  try {
+    const { cleared, kept, changed } = await call('clear_logs', { modId });
+    const notes = [];
+    const logs = (n) => `${n} ${n === 1 ? 'log' : 'logs'}`;
+    if (kept) notes.push(`${logs(kept)} couldn't be deleted (in use or protected).`);
+    if (changed) notes.push(`${logs(changed)} had new lines since the zip and stayed.`);
+    showBanner('ok', cleared ? 'Logs collected and cleared.' : 'The logs are ready.',
+      [where + '.', ...notes].join(' '), { key });
+  } catch (error) {
+    showBanner('danger', "Couldn't clear the logs. The zip has them all the same.", String(error), { key });
+  }
+  return true;
+}
