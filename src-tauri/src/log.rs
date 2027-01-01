@@ -4,6 +4,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -30,6 +31,31 @@ pub fn init(dir: &Path) {
     match file {
         Ok(file) => *FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(file),
         Err(e) => eprintln!("{}: {e}", path.display()),
+    }
+}
+
+struct Gpui;
+
+const GPUI_LINES: usize = 50;
+
+impl ::log::Log for Gpui {
+    fn enabled(&self, about: &::log::Metadata) -> bool {
+        about.level() == ::log::Level::Error && about.target().starts_with("gpui")
+    }
+
+    fn log(&self, record: &::log::Record) {
+        static SO_FAR: AtomicUsize = AtomicUsize::new(0);
+        if self.enabled(record.metadata()) && SO_FAR.fetch_add(1, Ordering::Relaxed) < GPUI_LINES {
+            log!("the interface: {}", record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+pub fn listen() {
+    if ::log::set_logger(&Gpui).is_ok() {
+        ::log::set_max_level(::log::LevelFilter::Error);
     }
 }
 
@@ -70,19 +96,6 @@ fn replace_home(text: &str, home: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-pub fn causes(error: &dyn std::error::Error) -> String {
-    let mut text = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        let words = cause.to_string();
-        if !text.contains(&words) {
-            text = format!("{text}: {words}");
-        }
-        source = cause.source();
-    }
-    text
 }
 
 pub fn stamp(secs: u64) -> String {
@@ -147,27 +160,5 @@ mod tests {
             replace_home(r"C:\Users\bob\AppData\Local\x", windows),
             r"~\AppData\Local\x"
         );
-    }
-
-    #[test]
-    fn causes_are_listed_once() {
-        let inner = std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out");
-        let outer = std::io::Error::other(Wrapped(inner));
-        assert_eq!(causes(&outer), "wrapped: timed out");
-    }
-
-    #[derive(Debug)]
-    struct Wrapped(std::io::Error);
-
-    impl std::fmt::Display for Wrapped {
-        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("wrapped")
-        }
-    }
-
-    impl std::error::Error for Wrapped {
-        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-            Some(&self.0)
-        }
     }
 }

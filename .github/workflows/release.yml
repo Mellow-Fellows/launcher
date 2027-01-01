@@ -6,8 +6,8 @@
 # Only then are the files signed for the launcher's updater (the .sig files), and latest.json written: what installed
 # launchers update from. The release: the AppImage, the Windows installer, their .sig files, latest.json, SHA256SUMS and
 # build-inputs.txt; the notes are the version's CHANGELOG.md section, the downloads, how to verify the files, and the
-# VirusTotal reports of the AppImage, the installer and the launcher's exe inside it (uploaded by the export before the tag was
-# pushed, linked from the SHA-256 the tag's message carries; a release never waits for VirusTotal's analyses). First a
+# VirusTotal reports of the AppImage, the installer and the launcher's exe inside it (uploaded by the export, which looks at the
+# results before it pushes the tag; linked from the SHA-256 the tag's message carries). First a
 # draft, its files checked against GitHub's own SHA-256, attested (GitHub's build provenance), then published. Releases are
 # immutable: a published release's files and tag never change. Before it, the sources release its notes
 # link: the source of the LGPL, GPL and MPL parts the builds contain (build/sources.sh), one per build/sources.txt.
@@ -45,7 +45,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
-      # The Tauri CLI the build image builds with (build/Dockerfile), as Tauri released it: only its signer is used here.
+      # Tauri's released CLI, for its signer: the launcher checks the signatures it makes.
       TAURI_CLI_VERSION: 2.12.4
       TAURI_CLI_SHA256: 820ae3c7580ca637cad15f65638960ee2a96e5a491e224691c86d6f25e6c9e8a
     steps:
@@ -61,7 +61,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The tag names a version: tauri.conf.json's (the export writes a release's version there). The tag's message has the
+      # The tag names a version: Cargo.toml's (the export writes a release's version there). The tag's message has the
       # files the export's build gave ("<sha256>  <file>" lines) and the three VirusTotal reports' ("virustotal <sha256> <file>").
       - name: The version and the expected files
         id: version
@@ -71,9 +71,9 @@ jobs:
           if [[ "$TAG" != v* || ! "$version" =~ $semver ]]; then
             echo "::error::$TAG is not v<x.y.z[-pre]>"; exit 1
           fi
-          conf=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' src-tauri/tauri.conf.json)
+          conf=$(sed -n 's/^version = "\(.*\)"$/\1/p' src-tauri/Cargo.toml | head -1)
           if [[ "$version" != "$conf" ]]; then
-            echo "::error::$TAG is not tauri.conf.json's version $conf"; exit 1
+            echo "::error::$TAG is not Cargo.toml's version $conf"; exit 1
           fi
           if [[ -n "$(git status --porcelain)" ]]; then
             echo "::error::the checkout isn't clean"; git status --short; exit 1
@@ -230,7 +230,7 @@ jobs:
           done
           sha256sum -c SHA256SUMS
 
-      # What installed launchers read (tauri.conf.json's updater endpoint: releases/latest/download/latest.json). Its
+      # What installed launchers read (src-tauri/src/launcher_update.rs: releases/latest/download/latest.json). Its
       # addresses are the published release's, known from the tag: a draft's are "untagged-…", and an immutable release takes
       # no file after it is published, so it goes into the draft.
       - name: latest.json

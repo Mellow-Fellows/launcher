@@ -1,4 +1,3 @@
 # Build output (build/rebuild.sh, a local cargo build).
 /out/
 /src-tauri/target/
-/src-tauri/gen/

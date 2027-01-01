@@ -1,0 +1,47 @@
+name: Check the shaders
+
+# build/shaders again, from the source it names: the shaders of GPUI's published crate, compiled by Microsoft's fxc.exe (which
+# runs only on Windows) with the arguments of the crate's own build.rs, must be the files in build/shaders.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CRATE: gpui_renderer_d3d11-0.3.0
+  CRATE_SHA256: 45d177a9bb51b2ce8ec40209b89bee463d9571e4cb6844546ee8455512e07447
+  SDK: 10.0.26100.0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  shaders:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compile and compare
+        run: |
+          curl -sSfL -o crate.tgz "https://static.crates.io/crates/${CRATE%-*}/$CRATE.crate"
+          echo "$CRATE_SHA256  crate.tgz" | sha256sum -c -
+          fxc="/c/Program Files (x86)/Windows Kits/10/bin/$SDK/x64/fxc.exe"
+          compile() {
+              mkdir -p "$1/shaders"
+              tar -xzf crate.tgz -C "$1"
+              for module in quad opaque_quad shadow path_tile underline monochrome_sprite subpixel_sprite polychrome_sprite; do
+                  for stage in vertex:vs fragment:ps; do
+                      "$fxc" -nologo -T "${stage#*:}_4_1" -E "${module}_${stage%:*}" -Fo "$1/shaders/${module}_${stage#*:}.cso" \
+                          -O3 "$1/$CRATE/src/shaders.hlsl"
+                  done
+              done
+          }
+          compile a
+          sha256sum "a/$CRATE/src/shaders.hlsl" | cut -d' ' -f1 >a/shaders/shaders.hlsl.sha256
+          diff -r -x README.md a/shaders build/shaders && echo "build/shaders are these: the same bytes"

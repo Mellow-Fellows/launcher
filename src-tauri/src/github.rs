@@ -105,6 +105,10 @@ impl GitHub {
             })
     }
 
+    pub fn download(&self, url: &str, what: &str) -> Result<Vec<u8>, CheckError> {
+        self.get(url, "application/octet-stream", true, Some(what))
+    }
+
     pub fn launcher_manifest(&self) -> Result<Option<String>, CheckError> {
         let url = format!("https://api.github.com/repos/{}/releases?per_page=30", self.repo);
         let body = self.get(&url, "application/vnd.github+json", true, None)?;

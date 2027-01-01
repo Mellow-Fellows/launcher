@@ -3,22 +3,22 @@
 # See LICENSE.md.
 [package]
 name = "mellow-fellows-launcher"
-version = "1.0.2"
+version = "1.0.3"
 description = "Installs, updates and repairs the Mellow Fellows' mods"
 authors = ["Mellow Fellows"]
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.100"
 publish = false
 
-[build-dependencies]
-tauri-build = { version = "2.7.4", features = [] }
-
 [dependencies]
-tauri = { version = "2.12.5", features = [] }
-tauri-plugin-opener = "2.7.2"
-tauri-plugin-dialog = "2.8.3"
-tauri-plugin-updater = "2.14.0"
-tauri-plugin-single-instance = "2.5.5"
+gpui = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11", "windows-manifest"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11"] }
+base64 = "0.22.1"
+futures = "0.3.34"
+jiff = "0.2.38"
+log = "0.4.34"
+dirs = "7.0.0"
+minisign-verify = "0.3.0"
 keyring-core = "1.0.1"
 ureq = { version = "3.5.0", features = ["platform-verifier", "win-system-proxy"] }
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
@@ -28,18 +28,23 @@ serde_json = "1.0.154"
 sha2 = "0.10.9"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-dirs = "7.0.0"
+zed-font-kit = { version = "0.3.0", default-features = false, features = ["source-fontconfig-dlopen"] }
+zbus = { version = "5.19.0", features = ["blocking-api"] }
 zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-dirs = "7.0.0"
 apple-native-keyring-store = { version = "1.0.2", features = ["keychain"] }
 
 [target.'cfg(windows)'.dependencies]
-dirs = "7.0.0"
 winreg = "0.56.0"
 windows-native-keyring-store = { version = "1.1.0", default-features = false }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+embed-resource = "3.0.12"
+
+[dev-dependencies]
+gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
 
 [profile.release]
 codegen-units = 1

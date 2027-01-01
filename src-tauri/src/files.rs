@@ -6,18 +6,15 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Manager};
-use tauri_plugin_opener::OpenerExt;
+use crate::launcher::Launcher;
 use zip::write::SimpleFileOptions;
 
 use crate::catalog::{CATALOG, CatalogEntry};
+use crate::dump;
 use crate::games;
-use crate::library::{self, Check, Sources};
-use crate::settings::SettingsState;
+use crate::library::{self, Check};
 
-const LOG_EXTENSIONS: &[&str] = &["log", "txt"];
-
-const CLEARED_EXTENSION: &str = "log";
+const LOG_EXTENSION: &str = "log";
 
 #[derive(Clone, Debug, PartialEq)]
 struct Zipped {
@@ -43,213 +40,222 @@ pub struct CollectedLogs(Mutex<Vec<(String, PathBuf, Vec<Zipped>)>>);
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Collected {
-    path: String,
-    clearable: usize,
-    running: bool,
+    pub path: String,
+    pub clearable: usize,
+    pub running: bool,
 }
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cleared {
-    cleared: usize,
-    kept: usize,
-    changed: usize,
+    pub cleared: usize,
+    pub kept: usize,
+    pub changed: usize,
 }
 
-#[tauri::command]
-pub async fn collect_logs(app: AppHandle, mod_id: String) -> Result<Collected, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let entry = catalog_entry(&mod_id)?;
-        let mut files = Vec::new();
-        let mut clearable = Vec::new();
-        let mut running = false;
-        let data = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
-        for path in crate::log::files(&data).into_iter().filter(|p| p.is_file()) {
-            files.push((format!("launcher/{}", name(&path, &data)), path));
-        }
-        let mut summary = format!(
-            "{} logs\nlauncher {} ({}, {})\nsystem: {} {}\n",
-            entry.name,
-            app.package_info().version,
-            option_env!("MF_BUILD").unwrap_or("dev"),
-            crate::launcher_update::track(),
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-        );
-        let settings = app.state::<SettingsState>().get();
-        let current = library::current(&app.state::<Sources>(), &settings, entry, false);
-        match (&current.latest, &current.releases.list) {
-            (Some(latest), _) => summary += &format!("latest release: v{}\n", latest.version),
-            (None, Some(_)) => summary += "releases: none yet\n",
-            (None, None) => {}
-        }
-        match &current.releases.check {
-            Check::Done => {}
-            Check::NotChecked => summary += "releases: not checked yet this session\n",
-            Check::NoSource => summary += "releases: no release source\n",
-            Check::Failed(e) => summary += &format!("releases: the last check failed: {}\n", e.reason),
-        }
-        match &current.install {
-            Some(install) => {
-                let mut logs = Vec::new();
-                let list = current.releases.list.as_ref();
-                let recorded_release = current
-                    .record
-                    .as_ref()
-                    .and_then(|r| list.and_then(|l| l.releases.iter().find(|m| m.version.to_string() == r.version)));
-                let release = recorded_release.or(current.latest.as_ref());
-                let paths = current
-                    .record
-                    .iter()
-                    .flat_map(|r| r.logs.iter().map(String::as_str))
-                    .chain(release.into_iter().flat_map(|r| &r.parts).flat_map(|p| &p.logs).map(String::as_str))
-                    .chain(entry.logs.iter().copied());
-                for path in paths.filter(|p| crate::manifest::check_path(p).is_ok()) {
-                    collect(&install.path.join(path), &mut logs);
-                }
-                let mut seen = std::collections::HashSet::new();
-                logs.sort();
-                logs.retain(|p| seen.insert(name(p, &install.path).to_lowercase()));
-                let (readable, unreadable): (Vec<PathBuf>, Vec<PathBuf>) =
-                    logs.into_iter().partition(|p| fs::File::open(p).is_ok());
-                for p in &unreadable {
-                    summary += &format!("couldn't read: {}\n", name(p, &install.path));
-                }
-                let ours: Vec<PathBuf> = entry
-                    .logs
-                    .iter()
-                    .map(|d| install.path.join(d))
-                    .filter(|d| d.is_dir())
-                    .collect();
-                clearable = readable
-                    .iter()
-                    .filter(|_| unreadable.is_empty())
-                    .filter(|p| is_cleared(p) && ours.iter().any(|d| p.starts_with(d)))
-                    .filter_map(|p| Zipped::of(p))
-                    .collect();
-                running = !games::running(entry.game_id, &install.path).is_empty();
-                files.extend(readable.into_iter().map(|p| (name(&p, &install.path), p)));
-                let record = match (&current.record, &current.records_error) {
-                    (Some(r), _) => format!(
-                        "v{} (loaders: {} ours, {} kept)",
-                        r.version,
-                        r.loaders.len(),
-                        r.kept_loaders.len()
-                    ),
-                    (None, Some(e)) => format!("installs.json can't be read: {e}"),
-                    (None, None) => "none".into(),
-                };
-                let versions: Vec<String> = games::versions(entry.game_id, &install.path)
-                    .into_iter()
-                    .map(|(part, version)| format!("{part} {version}"))
-                    .collect();
-                let others = match (&current.others, &current.latest) {
-                    (Some(others), _) => others.summary(),
-                    (None, Some(_)) => "none found in the latest release's games".into(),
-                    (None, None) => "not looked for (no release known)".into(),
-                };
-                summary += &format!(
-                    "game folder: {} ({:?})\ngame version: {}\nthe latest release's games: {:?}\nmod: {:?}\ninstall record: {record}\nother mods: {others}\n",
-                    install.path.display(),
-                    install.store,
-                    if versions.is_empty() {
-                        "unknown".into()
-                    } else {
-                        versions.join(", ")
-                    },
-                    current.parts,
-                    current.state,
-                );
+pub fn crash_dumps(mod_id: String) -> Result<usize, String> {
+    let entry = catalog_entry(&mod_id)?;
+    Ok(dump::recent(&games::exe_names(entry.game_id)).len())
+}
+
+pub fn collect_logs(app: &Launcher, mod_id: String, crashes: bool) -> Result<Collected, String> {
+    let entry = catalog_entry(&mod_id)?;
+    let mut files = Vec::new();
+    let mut clearable = Vec::new();
+    let mut running = false;
+    let data = &app.dir;
+    for path in crate::log::files(data).into_iter().filter(|p| p.is_file()) {
+        files.push((format!("launcher/{}", name(&path, data)), path));
+    }
+    let mut summary = format!(
+        "{} logs\nlauncher {} ({}, {})\nsystem: {} {}\n",
+        entry.name,
+        crate::launcher::VERSION,
+        option_env!("MF_BUILD").unwrap_or("dev"),
+        crate::launcher_update::track(),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    );
+    let settings = app.settings.get();
+    let current = library::current(&app.sources, &settings, entry, library::Ask::No);
+    match (&current.latest, &current.releases.list) {
+        (Some(latest), _) => summary += &format!("latest release: v{}\n", latest.version),
+        (None, Some(_)) => summary += "releases: none yet\n",
+        (None, None) => {}
+    }
+    match &current.releases.check {
+        Check::Done => {}
+        Check::NotChecked => summary += "releases: not checked yet this session\n",
+        Check::NoSource => summary += "releases: no release source\n",
+        Check::Failed(e) => summary += &format!("releases: the last check failed: {}\n", e.reason),
+    }
+    match &current.install {
+        Some(install) => {
+            let mut logs = Vec::new();
+            let list = current.releases.list.as_ref();
+            let recorded_release = current
+                .record
+                .as_ref()
+                .and_then(|r| list.and_then(|l| l.releases.iter().find(|m| m.version.to_string() == r.version)));
+            let release = recorded_release.or(current.latest.as_ref());
+            let paths = current
+                .record
+                .iter()
+                .flat_map(|r| r.logs.iter().map(String::as_str))
+                .chain(
+                    release
+                        .into_iter()
+                        .flat_map(|r| &r.parts)
+                        .flat_map(|p| &p.logs)
+                        .map(String::as_str),
+                )
+                .chain(entry.logs.iter().copied());
+            for path in paths.filter(|p| crate::manifest::check_path(p).is_ok()) {
+                collect(&install.path.join(path), &mut logs);
             }
-            None => summary += "game: not found\n",
+            let mut seen = std::collections::HashSet::new();
+            logs.sort();
+            logs.retain(|p| seen.insert(name(p, &install.path).to_lowercase()));
+            let (readable, unreadable): (Vec<PathBuf>, Vec<PathBuf>) =
+                logs.into_iter().partition(|p| fs::File::open(p).is_ok());
+            for p in &unreadable {
+                summary += &format!("couldn't read: {}\n", name(p, &install.path));
+            }
+            let ours: Vec<PathBuf> = entry
+                .logs
+                .iter()
+                .map(|d| install.path.join(d))
+                .filter(|d| d.is_dir())
+                .collect();
+            clearable = readable
+                .iter()
+                .filter(|_| unreadable.is_empty())
+                .filter(|p| is_log(p) && ours.iter().any(|d| p.starts_with(d)))
+                .filter_map(|p| Zipped::of(p))
+                .collect();
+            running = !games::running(entry.game_id, &install.path).is_empty();
+            files.extend(readable.into_iter().map(|p| (name(&p, &install.path), p)));
+            let record = match (&current.record, &current.records_error) {
+                (Some(r), _) => format!(
+                    "v{} (loaders: {} ours, {} kept)",
+                    r.version,
+                    r.loaders.len(),
+                    r.kept_loaders.len()
+                ),
+                (None, Some(e)) => format!("installs.json can't be read: {e}"),
+                (None, None) => "none".into(),
+            };
+            let versions: Vec<String> = games::versions(entry.game_id, &install.path)
+                .into_iter()
+                .map(|(part, version)| format!("{part} {version}"))
+                .collect();
+            let others = match (&current.others, &current.latest) {
+                (Some(others), _) => others.summary(),
+                (None, Some(_)) => "none found in the latest release's games".into(),
+                (None, None) => "not looked for (no release known)".into(),
+            };
+            summary += &format!(
+                "game folder: {} ({:?})\ngame version: {}\nthe latest release's games: {:?}\nmod: {:?}\ninstall record: {record}\nother mods: {others}\n",
+                install.path.display(),
+                install.store,
+                if versions.is_empty() {
+                    "unknown".into()
+                } else {
+                    versions.join(", ")
+                },
+                current.parts,
+                current.state,
+            );
         }
-        let out = output(&format!("{}-logs", entry.id))?;
-        write_zip(&out, &files, Some(("summary.txt", &crate::log::scrub(&summary))))?;
-        log!("{}: logs collected ({} files)", entry.id, files.len());
-        show(&app, &out);
-        let count = clearable.len();
-        let state = app.state::<CollectedLogs>();
-        let mut collected = state.0.lock().unwrap_or_else(|e| e.into_inner());
-        collected.retain(|(id, _, _)| id != entry.id);
-        if let Some(install) = &current.install {
-            collected.push((entry.id.to_string(), install.path.clone(), clearable));
-        }
-        Ok(Collected {
-            path: out.display().to_string(),
-            clearable: count,
-            running,
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn backup_saves(app: AppHandle, mod_id: String, install: Option<PathBuf>) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let entry = catalog_entry(&mod_id)?;
-        let settings = app.state::<SettingsState>().get();
-        let seen = install;
-        let install = library::current(&app.state::<Sources>(), &settings, entry, false)
-            .install
-            .ok_or("the game wasn't found")?;
-        if seen.is_some_and(|seen| !games::same_folder(&seen, &install.path)) {
-            return Err(crate::actions::INSTALL_CHANGED.into());
-        }
-        let saves = games::saves_dir(entry.game_id, &install).ok_or("We couldn't find your saves for this game.")?;
-        let mut files = Vec::new();
-        collect_all(&saves, &mut files);
-        if files.is_empty() {
-            return Err("There are no saves to back up yet.".into());
-        }
-        let files: Vec<(String, PathBuf)> = files.into_iter().map(|p| (name(&p, &saves), p)).collect();
-        let out = output(&format!("{}-saves", entry.game_id))?;
-        write_zip(&out, &files, None)?;
-        log!("{}: {} saves backed up", entry.id, files.len());
-        show(&app, &out);
-        Ok(out.display().to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn clear_logs(app: AppHandle, mod_id: String) -> Result<Cleared, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let entry = catalog_entry(&mod_id)?;
-        let taken = {
-            let state = app.state::<CollectedLogs>();
-            let mut collected = state.0.lock().unwrap_or_else(|e| e.into_inner());
-            let at = collected.iter().position(|(id, _, _)| id == entry.id);
-            at.map(|at| collected.remove(at))
-        };
-        let Some((_, folder, logs)) = taken else {
-            return Err("Collect the logs first: only logs that are in a zip are cleared.".into());
-        };
-        if !games::running(entry.game_id, &folder).is_empty() {
-            let state = app.state::<CollectedLogs>();
-            state
-                .0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push((entry.id.to_string(), folder, logs));
-            return Err("The game is running. Close it, then clear the logs.".into());
-        }
-        let Cleared { cleared, kept, changed } = clear(&folder, &logs);
-        log!(
-            "{}: logs cleared ({cleared} deleted, {kept} couldn't be, {changed} written to since)",
-            entry.id
+        None => summary += "game: not found\n",
+    }
+    let mut extra = Vec::new();
+    if crashes {
+        let dumps = dump::recent(&games::exe_names(entry.game_id));
+        summary += &format!(
+            "crash dumps: {} (reduced: no game memory but the stacks)\n",
+            dumps.len()
         );
-        Ok(Cleared { cleared, kept, changed })
+        extra.extend(dumps.into_iter().map(|d| (format!("crashes/{}", d.name), d.data)));
+    }
+    let crashes = extra.len();
+    extra.push(("summary.txt".to_string(), crate::log::scrub(&summary).into_bytes()));
+    let out = output(&format!("{}-logs", entry.id))?;
+    write_zip(&out, &files, &extra)?;
+    log!(
+        "{}: logs collected ({} files, {crashes} crash dumps)",
+        entry.id,
+        files.len()
+    );
+    let count = clearable.len();
+    let state = &app.collected;
+    let mut collected = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    collected.retain(|(id, _, _)| id != entry.id);
+    if let Some(install) = &current.install {
+        collected.push((entry.id.to_string(), install.path.clone(), clearable));
+    }
+    Ok(Collected {
+        path: out.display().to_string(),
+        clearable: count,
+        running,
     })
-    .await
-    .map_err(|e| e.to_string())?
 }
 
-fn is_cleared(path: &Path) -> bool {
+pub fn backup_saves(app: &Launcher, mod_id: String, install: Option<PathBuf>) -> Result<String, String> {
+    let entry = catalog_entry(&mod_id)?;
+    let settings = app.settings.get();
+    let seen = install;
+    let install = library::current(&app.sources, &settings, entry, library::Ask::No)
+        .install
+        .ok_or("the game wasn't found")?;
+    if seen.is_some_and(|seen| !games::same_folder(&seen, &install.path)) {
+        return Err(crate::actions::INSTALL_CHANGED.into());
+    }
+    let saves = games::saves_dir(entry.game_id, &install).ok_or("We couldn't find your saves for this game.")?;
+    let mut files = Vec::new();
+    collect_all(&saves, &mut files);
+    if files.is_empty() {
+        return Err("There are no saves to back up yet.".into());
+    }
+    let files: Vec<(String, PathBuf)> = files.into_iter().map(|p| (name(&p, &saves), p)).collect();
+    let out = output(&format!("{}-saves", entry.game_id))?;
+    write_zip(&out, &files, &[])?;
+    log!("{}: {} saves backed up", entry.id, files.len());
+    Ok(out.display().to_string())
+}
+
+pub fn clear_logs(app: &Launcher, mod_id: String) -> Result<Cleared, String> {
+    let entry = catalog_entry(&mod_id)?;
+    let taken = {
+        let state = &app.collected;
+        let mut collected = state.0.lock().unwrap_or_else(|e| e.into_inner());
+        let at = collected.iter().position(|(id, _, _)| id == entry.id);
+        at.map(|at| collected.remove(at))
+    };
+    let Some((_, folder, logs)) = taken else {
+        return Err("Collect the logs first: only logs that are in a zip are cleared.".into());
+    };
+    if !games::running(entry.game_id, &folder).is_empty() {
+        let state = &app.collected;
+        state
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((entry.id.to_string(), folder, logs));
+        return Err("The game is running. Close it, then clear the logs.".into());
+    }
+    let Cleared { cleared, kept, changed } = clear(&folder, &logs);
+    log!(
+        "{}: logs cleared ({cleared} deleted, {kept} couldn't be, {changed} written to since)",
+        entry.id
+    );
+    Ok(Cleared { cleared, kept, changed })
+}
+
+fn is_log(path: &Path) -> bool {
     path.extension()
         .and_then(|x| x.to_str())
-        .is_some_and(|x| x.eq_ignore_ascii_case(CLEARED_EXTENSION))
+        .is_some_and(|x| x.eq_ignore_ascii_case(LOG_EXTENSION))
 }
 
 fn clear(folder: &Path, logs: &[Zipped]) -> Cleared {
@@ -261,7 +267,7 @@ fn clear(folder: &Path, logs: &[Zipped]) -> Cleared {
     let Ok(root) = folder.canonicalize() else { return done };
     for log in logs {
         let inside = log.path.canonicalize().is_ok_and(|p| p.starts_with(&root));
-        if !inside || !is_cleared(&log.path) || !fs::symlink_metadata(&log.path).is_ok_and(|m| m.is_file()) {
+        if !inside || !is_log(&log.path) || !fs::symlink_metadata(&log.path).is_ok_and(|m| m.is_file()) {
             continue;
         }
         if Zipped::of(&log.path).as_ref() != Some(log) {
@@ -299,12 +305,7 @@ fn collect(path: &Path, files: &mut Vec<PathBuf>) {
         for entry in fs::read_dir(path).into_iter().flatten().flatten() {
             collect(&entry.path(), files);
         }
-    } else if path.is_file()
-        && path
-            .extension()
-            .and_then(|x| x.to_str())
-            .is_some_and(|x| LOG_EXTENSIONS.contains(&x.to_ascii_lowercase().as_str()))
-    {
+    } else if path.is_file() && is_log(path) {
         files.push(path.to_path_buf());
     }
 }
@@ -327,7 +328,7 @@ fn output(name: &str) -> Result<PathBuf, String> {
     Ok(dir.join(format!("{name}-{}.zip", timestamp())))
 }
 
-fn write_zip(out: &Path, files: &[(String, PathBuf)], extra: Option<(&str, &str)>) -> Result<(), String> {
+fn write_zip(out: &Path, files: &[(String, PathBuf)], extra: &[(String, Vec<u8>)]) -> Result<(), String> {
     let mut part = out.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
@@ -339,7 +340,7 @@ fn write_zip(out: &Path, files: &[(String, PathBuf)], extra: Option<(&str, &str)
     result
 }
 
-fn write_zip_to(out: &Path, files: &[(String, PathBuf)], extra: Option<(&str, &str)>) -> Result<(), String> {
+fn write_zip_to(out: &Path, files: &[(String, PathBuf)], extra: &[(String, Vec<u8>)]) -> Result<(), String> {
     let error = |e: &dyn std::fmt::Display| format!("{}: {e}", out.display());
     let mut zip = zip::ZipWriter::new(fs::File::create(out).map_err(|e| error(&e))?);
     let options = SimpleFileOptions::default()
@@ -352,16 +353,12 @@ fn write_zip_to(out: &Path, files: &[(String, PathBuf)], extra: Option<(&str, &s
             .map_err(|e| error(&e))?;
         io::copy(&mut source, &mut zip).map_err(|e| error(&e))?;
     }
-    if let Some((name, text)) = extra {
-        zip.start_file(name, options).map_err(|e| error(&e))?;
-        zip.write_all(text.as_bytes()).map_err(|e| error(&e))?;
+    for (name, data) in extra {
+        zip.start_file(name.as_str(), options).map_err(|e| error(&e))?;
+        zip.write_all(data).map_err(|e| error(&e))?;
     }
     zip.finish().map_err(|e| error(&e))?;
     Ok(())
-}
-
-fn show(app: &AppHandle, path: &Path) {
-    let _ = app.opener().reveal_item_in_dir(path);
 }
 
 fn timestamp() -> String {
@@ -391,7 +388,8 @@ mod tests {
         collect(&dir.join("MECoop"), &mut logs);
         assert_eq!(logs, std::slice::from_ref(&log));
         let out = dir.join("logs.zip");
-        write_zip(&out, &[(name(&log, &dir), log)], Some(("summary.txt", "summary"))).unwrap();
+        let extra = [("summary.txt".to_string(), b"summary".to_vec())];
+        write_zip(&out, &[(name(&log, &dir), log)], &extra).unwrap();
         assert!(fs::metadata(&out).unwrap().len() < text.len() as u64 / 4);
 
         let mut zip = zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
@@ -402,6 +400,41 @@ mod tests {
             .unwrap();
         assert!(back == text, "the log came back changed");
         assert!(zip.by_name("summary.txt").is_ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_logs_are_collected_from_both_of_me_coops_layouts() {
+        let dir = std::env::temp_dir().join(format!("mf-launcher-layouts-{}", std::process::id()));
+        let old = "Game/ME1/Binaries/Win64/MECoop/A";
+        let new = "Game/ME2/Binaries/Win64/MECoop/Logs";
+        for (folder, files) in [
+            (
+                old,
+                &["dump.log", "loader.log", "partner.txt", "player.txt", "last_host.txt"][..],
+            ),
+            (new, &["dump.log", "loader.log"][..]),
+        ] {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+            for f in files {
+                fs::write(dir.join(folder).join(f), f).unwrap();
+            }
+        }
+        let mut logs = Vec::new();
+        for path in CATALOG[0].logs {
+            collect(&dir.join(path), &mut logs);
+        }
+        let mut names: Vec<String> = logs.iter().map(|p| name(p, &dir)).collect();
+        names.sort();
+        let expected: Vec<String> = [old, new]
+            .iter()
+            .flat_map(|d| ["dump.log", "loader.log"].map(|f| format!("{d}/{f}")))
+            .collect();
+        assert_eq!(names, expected);
+
+        let zipped: Vec<Zipped> = logs.iter().filter_map(|p| Zipped::of(p)).collect();
+        assert_eq!(clear(&dir, &zipped).cleared, 4);
+        assert!(dir.join(old).join("partner.txt").exists(), "the settings stay");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -423,11 +456,10 @@ mod tests {
             collect(&game.join(path), &mut logs);
         }
         logs.sort();
-        assert_eq!(logs.len(), 4, "{logs:?}");
+        assert_eq!(logs.len(), 3, "the .txt isn't a log: {logs:?}");
         let zipped: Vec<Zipped> = logs
             .iter()
-            .chain([&outside])
-            .filter(|p| is_cleared(p))
+            .chain([&outside, &mecoop.join("name.txt")])
             .filter_map(|p| Zipped::of(p))
             .collect();
         fs::write(&later, "new").unwrap();

@@ -3,10 +3,11 @@
 // See LICENSE.md.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::time::Instant;
 
+use crate::launcher::Launcher;
 use serde::Serialize;
-use tauri::{AppHandle, Manager};
 
 use crate::catalog::{CATALOG, CatalogEntry};
 use crate::games::{self, Install};
@@ -14,7 +15,7 @@ use crate::github::GitHub;
 use crate::install;
 use crate::manifest::{Channel, Manifest, part_folder};
 use crate::record::{InstallRecord, Records};
-use crate::settings::{self, Settings, SettingsState};
+use crate::settings::{self, Settings};
 use crate::source::{CheckError, Failing, Fetched, LocalDir, Origin, ReleaseSource, Want};
 use crate::state::{self, ModState, PartState};
 
@@ -45,6 +46,15 @@ pub struct Sources {
     dir: PathBuf,
     mods: Mutex<HashMap<&'static str, (u64, ModReleases)>>,
     checks: std::sync::atomic::AtomicU64,
+    offline: std::sync::atomic::AtomicBool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ask {
+    No,
+    Check,
+    Quietly,
+    Anew,
 }
 
 impl Sources {
@@ -53,21 +63,26 @@ impl Sources {
             dir,
             mods: Mutex::new(HashMap::new()),
             checks: std::sync::atomic::AtomicU64::new(0),
+            offline: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
-    pub fn releases(&self, entry: &'static CatalogEntry, settings: &Settings, refresh: bool) -> ModReleases {
-        self.releases_from(entry, || source_for(entry, settings), refresh)
+    pub fn offline(&self) -> bool {
+        self.offline.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn releases(&self, entry: &'static CatalogEntry, settings: &Settings, ask: Ask) -> ModReleases {
+        self.releases_from(entry, || source_for(entry, settings), ask)
     }
 
     fn releases_from(
         &self,
         entry: &'static CatalogEntry,
         source_for: impl FnOnce() -> Option<Arc<dyn ReleaseSource>>,
-        refresh: bool,
+        ask: Ask,
     ) -> ModReleases {
         let mods = || self.mods.lock().unwrap_or_else(|e| e.into_inner());
-        if !refresh {
+        if ask == Ask::No {
             if let Some((_, known)) = mods().get(entry.id) {
                 return known.clone();
             }
@@ -113,7 +128,17 @@ impl Sources {
             ..Want::of(entry)
         };
         let known = crate::kept::known(&self.dir, entry.id, &origin);
-        let result = match outcome(entry.id, source.releases(&want, &known)) {
+        let answer = outcome(entry.id, source.releases(&want, &known));
+        let offline = matches!(&answer, Err(e) if e.offline);
+        self.offline.store(offline, std::sync::atomic::Ordering::SeqCst);
+        if offline
+            && ask == Ask::Quietly
+            && let Some((_, known)) = mods().get(entry.id)
+        {
+            log!("{}: offline, so it stays as last checked", entry.id);
+            return known.clone();
+        }
+        let result = match answer {
             Ok(fetched) => {
                 let checked = crate::log::unix_now();
                 let mut mods = mods();
@@ -232,9 +257,14 @@ fn outcome(mod_id: &str, fetched: Result<Fetched, CheckError>) -> Result<Fetched
     Ok(fetched)
 }
 
+pub fn offline_for_testing() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("MF_OFFLINE").is_some_and(|v| v == "1" || std::path::Path::new(&v).exists())
+}
+
 fn source_for(entry: &CatalogEntry, settings: &Settings) -> Option<Arc<dyn ReleaseSource>> {
     let source = online_source(entry, settings)?;
-    if cfg!(debug_assertions) && std::env::var_os("MF_OFFLINE").is_some() {
+    if offline_for_testing() {
         return Some(Arc::new(Failing {
             origin: source.origin(),
             error: CheckError {
@@ -293,8 +323,8 @@ pub struct Current {
     pub tests_hidden: bool,
 }
 
-pub fn current(sources: &Sources, settings: &Settings, entry: &'static CatalogEntry, refresh: bool) -> Current {
-    let releases = sources.releases(entry, settings, refresh);
+pub fn current(sources: &Sources, settings: &Settings, entry: &'static CatalogEntry, ask: Ask) -> Current {
+    let releases = sources.releases(entry, settings, ask);
     let list = releases.list.as_ref().map(|l| l.releases.clone());
     let test_builds = settings.test_builds_for(entry.id);
     let latest = list.as_ref().and_then(|r| latest(r, test_builds).cloned());
@@ -388,39 +418,39 @@ pub fn pick_install(
     (!installs.is_empty()).then(|| installs.swap_remove(pick))
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryEntry {
-    id: &'static str,
-    name: &'static str,
-    game: &'static str,
-    game_title: &'static str,
-    description: &'static str,
-    about: &'static str,
-    disclaimer: &'static str,
-    check: Check,
-    last_checked: Option<u64>,
-    latest: Option<Release>,
-    install: Option<Install>,
-    game_version: Option<String>,
-    games: Vec<GamePart>,
-    state: Option<Card>,
-    others: Option<state::OtherMods>,
-    new_others: Option<state::OtherMods>,
-    running: bool,
-    next: String,
-    saves: bool,
-    tests_hidden: bool,
+    pub id: &'static str,
+    pub name: &'static str,
+    pub game: &'static str,
+    pub game_title: &'static str,
+    pub description: &'static str,
+    pub about: &'static str,
+    pub disclaimer: &'static str,
+    pub check: Check,
+    pub last_checked: Option<u64>,
+    pub latest: Option<Release>,
+    pub install: Option<Install>,
+    pub game_version: Option<String>,
+    pub games: Vec<GamePart>,
+    pub state: Option<Card>,
+    pub others: Option<state::OtherMods>,
+    pub new_others: Option<state::OtherMods>,
+    pub running: bool,
+    pub next: String,
+    pub saves: bool,
+    pub tests_hidden: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct GamePart {
-    title: &'static str,
-    state: PartState,
+pub struct GamePart {
+    pub title: &'static str,
+    pub state: PartState,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Card {
     GameNotFound {
@@ -431,13 +461,13 @@ pub enum Card {
     Mod(ModState),
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Release {
-    version: String,
-    channel: Channel,
-    released: String,
-    size: u64,
+    pub version: String,
+    pub channel: Channel,
+    pub released: String,
+    pub size: u64,
 }
 
 impl Release {
@@ -455,18 +485,58 @@ impl Release {
     }
 }
 
-#[tauri::command]
-pub async fn library(app: AppHandle, refresh: bool) -> Result<Vec<LibraryEntry>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let settings = app.state::<SettingsState>().get();
-        let sources = app.state::<Sources>();
-        CATALOG
-            .iter()
-            .map(|entry| library_entry(entry, current(&sources, &settings, entry, refresh)))
-            .collect()
-    })
-    .await
-    .map_err(|e| e.to_string())
+static STARTED: OnceLock<Instant> = OnceLock::new();
+
+pub fn started() {
+    STARTED.get_or_init(Instant::now);
+}
+
+struct Timed {
+    what: &'static str,
+    from: Instant,
+}
+
+impl Timed {
+    fn new(what: &'static str) -> Timed {
+        Timed {
+            what,
+            from: Instant::now(),
+        }
+    }
+}
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        const SLOW_MS: u128 = 200;
+        static FIRST: Once = Once::new();
+        let (what, took) = (self.what, self.from.elapsed().as_millis());
+        let mut logged = false;
+        FIRST.call_once(|| {
+            logged = true;
+            let since = STARTED.get().map_or(0, |s| s.elapsed().as_millis());
+            log!("{what}: read in {took} ms, {since} ms after the start");
+        });
+        if !logged && took >= SLOW_MS {
+            log!("{what}: read in {took} ms");
+        }
+    }
+}
+
+pub fn library(app: &Launcher, ask: Ask) -> Vec<LibraryEntry> {
+    let _time = Timed::new(if ask == Ask::No {
+        "the Library"
+    } else {
+        "the Library, with a check"
+    });
+    let settings = app.settings.get();
+    let sources = &app.sources;
+    if ask == Ask::Anew {
+        crate::seen::forget();
+    }
+    CATALOG
+        .iter()
+        .map(|entry| library_entry(entry, current(sources, &settings, entry, ask)))
+        .collect()
 }
 
 fn library_entry(entry: &'static CatalogEntry, current: Current) -> LibraryEntry {
@@ -522,266 +592,253 @@ fn games_text(entry: &CatalogEntry, parts: &[(String, PartState)]) -> String {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Details {
-    entry: LibraryEntry,
-    notes: Vec<Notes>,
-    files: Vec<FileInfo>,
-    loaders: Vec<LoaderInfo>,
-    commit: Option<String>,
-    source: Option<String>,
-    game_build: Option<String>,
-    saves: Option<String>,
-    restores_loader: Restores,
-    recorded: Option<String>,
-    loader_gone: bool,
+    pub entry: LibraryEntry,
+    pub notes: Vec<Notes>,
+    pub files: Vec<FileInfo>,
+    pub loaders: Vec<LoaderInfo>,
+    pub commit: Option<String>,
+    pub source: Option<String>,
+    pub game_build: Option<String>,
+    pub saves: Option<String>,
+    pub restores_loader: Restores,
+    pub recorded: Option<String>,
+    pub loader_gone: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Copy, PartialEq, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum Restores {
+pub enum Restores {
     None,
     Some,
     All,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Notes {
-    version: String,
-    channel: Channel,
-    released: String,
-    notes: String,
+pub struct Notes {
+    pub version: String,
+    pub channel: Channel,
+    pub released: String,
+    pub notes: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct FileInfo {
-    path: String,
-    sha256: String,
-    size: u64,
+pub struct FileInfo {
+    pub path: String,
+    pub sha256: String,
+    pub size: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct LoaderInfo {
-    name: String,
-    version: String,
-    path: String,
-    original: String,
-    sha256: String,
-    will_install: bool,
+pub struct LoaderInfo {
+    pub name: String,
+    pub version: String,
+    pub path: String,
+    pub original: String,
+    pub sha256: String,
+    pub will_install: bool,
 }
 
-#[tauri::command]
-pub async fn details(app: AppHandle, mod_id: String) -> Result<Details, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let entry = CATALOG.iter().find(|e| e.id == mod_id).ok_or("no such mod")?;
-        let settings = app.state::<SettingsState>().get();
-        let current = current(&app.state::<Sources>(), &settings, entry, false);
-        let releases = current.releases.list.as_ref().map(|l| l.releases.clone());
-        let latest = current.latest.clone();
-        let install = current.install.clone();
-        let listed = releases.clone().unwrap_or_default();
-        let mut details = Details {
-            saves: install
-                .as_ref()
-                .and_then(|i| games::saves_dir(entry.game_id, i))
-                .map(|p| p.display().to_string()),
-            restores_loader: {
-                let ours = current.record.as_ref().map_or(0, |r| r.loaders.len());
-                let restored = install.as_ref().map_or(0, |i| {
-                    install::restored_loaders(&i.path, current.record.as_ref(), &listed[..]).len()
-                });
-                match restored {
-                    0 => Restores::None,
-                    n if n < ours => Restores::Some,
-                    _ => Restores::All,
-                }
-            },
-            recorded: current.record.as_ref().map(|r| r.version.clone()),
-            loader_gone: install.as_ref().is_some_and(|i| {
-                current.record.iter().flat_map(|r| &r.loaders).any(|l| {
-                    let at = |p: &str| state::sha256_file(&i.path.join(p)).ok();
-                    at(&l.path).is_some_and(|h| h != l.sha256 && Some(&h) == at(&l.original).as_ref())
-                })
-            }),
-            entry: library_entry(entry, current),
-            notes: Vec::new(),
-            files: Vec::new(),
-            loaders: Vec::new(),
-            commit: None,
-            source: None,
-            game_build: None,
-        };
-        let (Some(releases), Some(latest)) = (releases, latest) else {
-            return Ok(details);
-        };
-        let shown = releases
-            .iter()
-            .filter(|m| settings.test_builds_for(entry.id) || m.channel == Channel::Stable);
-        details.notes = shown
-            .map(|m| Notes {
-                version: m.version.to_string(),
-                channel: m.channel,
-                released: m.released.clone(),
-                notes: m.notes.clone(),
-            })
-            .collect();
-        let supported = install
+pub fn details(app: &Launcher, mod_id: String) -> Result<Details, String> {
+    let _time = Timed::new("Mod details");
+    let entry = CATALOG.iter().find(|e| e.id == mod_id).ok_or("no such mod")?;
+    let settings = app.settings.get();
+    let current = current(&app.sources, &settings, entry, Ask::No);
+    let releases = current.releases.list.as_ref().map(|l| l.releases.clone());
+    let latest = current.latest.clone();
+    let install = current.install.clone();
+    let listed = releases.clone().unwrap_or_default();
+    let mut details = Details {
+        saves: install
             .as_ref()
-            .map_or_else(Vec::new, |i| state::supported(&i.path, &latest));
-        let shown: Vec<&crate::manifest::Part> = match supported.as_slice() {
-            [] => latest.parts.iter().collect(),
-            parts => parts.iter().map(|s| s.part).collect(),
-        };
-        details.files = shown
-            .iter()
-            .flat_map(|p| &p.files)
-            .map(|f| FileInfo {
-                path: f.path.clone(),
-                sha256: f.sha256.clone(),
-                size: f.size,
+            .and_then(|i| games::saves_dir(entry.game_id, i))
+            .map(|p| p.display().to_string()),
+        restores_loader: {
+            let ours = current.record.as_ref().map_or(0, |r| r.loaders.len());
+            let restored = install.as_ref().map_or(0, |i| {
+                install::restored_loaders(&i.path, current.record.as_ref(), &listed[..]).len()
+            });
+            match restored {
+                0 => Restores::None,
+                n if n < ours => Restores::Some,
+                _ => Restores::All,
+            }
+        },
+        recorded: current.record.as_ref().map(|r| r.version.clone()),
+        loader_gone: install.as_ref().is_some_and(|i| {
+            current.record.iter().flat_map(|r| &r.loaders).any(|l| {
+                let at = |p: &str| crate::seen::sha256(&i.path.join(p));
+                at(&l.path).is_some_and(|h| h != l.sha256 && Some(&h) == at(&l.original).as_ref())
             })
-            .collect();
-        details.commit = Some(latest.commit.clone());
-        details.source = Some(latest.source.clone());
-        let mut builds: Vec<&str> = supported.iter().map(|s| s.build.version.as_str()).collect();
-        builds.dedup();
-        details.game_build = (!builds.is_empty()).then(|| builds.join(", "));
-        if let Some(install) = &install {
-            let info = |part: &crate::manifest::Part| {
-                let l = part.loader.as_ref()?;
-                let build = supported.iter().find(|s| s.part.part == part.part).map(|s| s.build);
-                Some(LoaderInfo {
-                    name: l.name.clone(),
-                    version: l.version.clone(),
-                    path: l.path.clone(),
-                    original: l.original.clone(),
-                    sha256: l.sha256.clone(),
-                    will_install: build.is_some_and(|b| {
-                        matches!(
-                            state::loader_state(&install.path, l, b),
-                            state::LoaderState::Undone | state::LoaderState::Missing
-                        )
-                    }),
-                })
-            };
-            details.loaders = shown.iter().filter_map(|p| info(p)).collect();
-        }
-        Ok(details)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+        }),
+        entry: library_entry(entry, current),
+        notes: Vec::new(),
+        files: Vec::new(),
+        loaders: Vec::new(),
+        commit: None,
+        source: None,
+        game_build: None,
+    };
+    let (Some(releases), Some(latest)) = (releases, latest) else {
+        return Ok(details);
+    };
+    let shown = releases
+        .iter()
+        .filter(|m| settings.test_builds_for(entry.id) || m.channel == Channel::Stable);
+    details.notes = shown
+        .map(|m| Notes {
+            version: m.version.to_string(),
+            channel: m.channel,
+            released: m.released.clone(),
+            notes: m.notes.clone(),
+        })
+        .collect();
+    let supported = install
+        .as_ref()
+        .map_or_else(Vec::new, |i| state::supported(&i.path, &latest));
+    let shown: Vec<&crate::manifest::Part> = match supported.as_slice() {
+        [] => latest.parts.iter().collect(),
+        parts => parts.iter().map(|s| s.part).collect(),
+    };
+    details.files = shown
+        .iter()
+        .flat_map(|p| &p.files)
+        .map(|f| FileInfo {
+            path: f.path.clone(),
+            sha256: f.sha256.clone(),
+            size: f.size,
+        })
+        .collect();
+    details.commit = Some(latest.commit.clone());
+    details.source = Some(latest.source.clone());
+    let mut builds: Vec<&str> = supported.iter().map(|s| s.build.version.as_str()).collect();
+    builds.dedup();
+    details.game_build = (!builds.is_empty()).then(|| builds.join(", "));
+    if let Some(install) = &install {
+        let info = |part: &crate::manifest::Part| {
+            let l = part.loader.as_ref()?;
+            let build = supported.iter().find(|s| s.part.part == part.part).map(|s| s.build);
+            Some(LoaderInfo {
+                name: l.name.clone(),
+                version: l.version.clone(),
+                path: l.path.clone(),
+                original: l.original.clone(),
+                sha256: l.sha256.clone(),
+                will_install: build.is_some_and(|b| {
+                    matches!(
+                        state::loader_state(&install.path, l, b),
+                        state::LoaderState::Undone | state::LoaderState::Missing
+                    )
+                }),
+            })
+        };
+        details.loaders = shown.iter().filter_map(|p| info(p)).collect();
+    }
+    Ok(details)
 }
 
-pub fn records_path(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app
-        .path()
-        .app_local_data_dir()
-        .map_err(|e| e.to_string())?
-        .join("installs.json"))
+pub fn records_path(app: &Launcher) -> PathBuf {
+    app.dir.join("installs.json")
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameInstall {
-    game_title: &'static str,
-    store: games::Store,
-    path: PathBuf,
-    prefix: Option<games::Prefix>,
-    version: Option<String>,
-    supported: Option<bool>,
-    unchecked: Option<&'static str>,
-    chosen: bool,
-    picked: bool,
-    recorded: bool,
+    pub game_title: &'static str,
+    pub store: games::Store,
+    pub path: PathBuf,
+    pub prefix: Option<games::Prefix>,
+    pub version: Option<String>,
+    pub supported: Option<bool>,
+    pub unchecked: Option<&'static str>,
+    pub chosen: bool,
+    pub picked: bool,
+    pub recorded: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GamesPage {
-    looked_in: &'static [&'static str],
-    installs: Vec<GameInstall>,
+    pub looked_in: &'static [&'static str],
+    pub installs: Vec<GameInstall>,
 }
 
-#[tauri::command]
-pub async fn games(app: AppHandle) -> Result<GamesPage, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let settings = app.state::<SettingsState>().get();
-        let sources = app.state::<Sources>();
-        let records = Records::load(sources.dir.join("installs.json")).ok();
-        let mut installs: Vec<GameInstall> = Vec::new();
-        for entry in CATALOG {
-            let releases = sources.releases(entry, &settings, false);
-            let latest = releases
-                .list
-                .as_ref()
-                .and_then(|l| latest(&l.releases, settings.test_builds_for(entry.id)).cloned());
-            let unchecked = match (&latest, &releases.check) {
-                (Some(_), _) => None,
-                (None, _) if releases.list.is_some() => Some("noRelease"),
-                (None, Check::NotChecked) => Some("notChecked"),
-                (None, Check::Failed(_)) => Some("failed"),
-                (None, Check::NoSource | Check::Done) => Some("noRelease"),
-            };
-            let recorded = |path: &Path| records.as_ref().is_some_and(|r| r.get(path, entry.id).is_some());
-            let found = games::find(entry.game_id, &settings.folders);
-            let picked = pick_install(
-                found.clone(),
-                latest.as_ref(),
-                settings.picked.get(entry.game_id),
-                recorded,
-            )
-            .map(|i| i.path);
-            for install in found {
-                let supported = latest.as_ref().map(|l| !state::supported(&install.path, l).is_empty());
-                let is_picked = picked.as_ref() == Some(&install.path);
-                let is_recorded = recorded(&install.path);
-                if let Some(known) = installs.iter_mut().find(|i| i.path == install.path) {
-                    known.supported = match (known.supported, supported) {
-                        (Some(a), Some(b)) => Some(a && b),
-                        (a, b) => a.or(b),
-                    };
-                    known.picked |= is_picked;
-                    known.recorded |= is_recorded;
-                    known.unchecked = known.unchecked.or(unchecked);
-                    continue;
-                }
-                installs.push(GameInstall {
-                    game_title: entry.game_title,
-                    store: install.store,
-                    version: games::versions(entry.game_id, &install.path)
-                        .into_iter()
-                        .next()
-                        .map(|(_, v)| v),
-                    chosen: settings.folders.iter().any(|f| f == &install.path),
-                    picked: is_picked,
-                    recorded: is_recorded,
-                    path: install.path,
-                    prefix: install.prefix,
-                    supported,
-                    unchecked,
-                });
+pub fn games(app: &Launcher) -> GamesPage {
+    let _time = Timed::new("the games found");
+    let settings = app.settings.get();
+    let sources = &app.sources;
+    let records = Records::load(sources.dir.join("installs.json")).ok();
+    let mut installs: Vec<GameInstall> = Vec::new();
+    for entry in CATALOG {
+        let releases = sources.releases(entry, &settings, Ask::No);
+        let latest = releases
+            .list
+            .as_ref()
+            .and_then(|l| latest(&l.releases, settings.test_builds_for(entry.id)).cloned());
+        let unchecked = match (&latest, &releases.check) {
+            (Some(_), _) => None,
+            (None, _) if releases.list.is_some() => Some("noRelease"),
+            (None, Check::NotChecked) => Some("notChecked"),
+            (None, Check::Failed(_)) => Some("failed"),
+            (None, Check::NoSource | Check::Done) => Some("noRelease"),
+        };
+        let recorded = |path: &Path| records.as_ref().is_some_and(|r| r.get(path, entry.id).is_some());
+        let found = games::find(entry.game_id, &settings.folders);
+        let picked = pick_install(
+            found.clone(),
+            latest.as_ref(),
+            settings.picked.get(entry.game_id),
+            recorded,
+        )
+        .map(|i| i.path);
+        for install in found {
+            let supported = latest.as_ref().map(|l| !state::supported(&install.path, l).is_empty());
+            let is_picked = picked.as_ref() == Some(&install.path);
+            let is_recorded = recorded(&install.path);
+            if let Some(known) = installs.iter_mut().find(|i| i.path == install.path) {
+                known.supported = match (known.supported, supported) {
+                    (Some(a), Some(b)) => Some(a && b),
+                    (a, b) => a.or(b),
+                };
+                known.picked |= is_picked;
+                known.recorded |= is_recorded;
+                known.unchecked = known.unchecked.or(unchecked);
+                continue;
             }
+            installs.push(GameInstall {
+                game_title: entry.game_title,
+                store: install.store,
+                version: games::versions(entry.game_id, &install.path)
+                    .into_iter()
+                    .next()
+                    .map(|(_, v)| v),
+                chosen: settings.folders.iter().any(|f| f == &install.path),
+                picked: is_picked,
+                recorded: is_recorded,
+                path: install.path,
+                prefix: install.prefix,
+                supported,
+                unchecked,
+            });
         }
-        GamesPage {
-            looked_in: games::searched(),
-            installs,
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())
+    }
+    GamesPage {
+        looked_in: games::searched(),
+        installs,
+    }
 }
 
-#[tauri::command]
-pub fn add_folder(app: AppHandle, path: PathBuf) -> Result<(), String> {
+pub fn add_folder(app: &Launcher, path: PathBuf) -> Result<(), String> {
     let root = CATALOG
         .iter()
         .find_map(|e| games::root_of(e.game_id, &path))
         .ok_or("That folder doesn't hold any of the games our mods are for.")?;
-    app.state::<SettingsState>().update(|s| {
+    app.settings.update(|s| {
         if !s.folders.contains(&root) {
             s.folders.push(root);
         }
@@ -789,32 +846,25 @@ pub fn add_folder(app: AppHandle, path: PathBuf) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub async fn pick_install_for_mods(app: AppHandle, path: PathBuf) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let busy = app.state::<crate::actions::Busy>();
-        let _held = busy
-            .hold()
-            .ok_or("Wait until the install, update, repair or uninstall is done, then pick again.")?;
-        let settings = app.state::<SettingsState>().get();
-        let game = CATALOG
-            .iter()
-            .find(|e| games::find(e.game_id, &settings.folders).iter().any(|i| i.path == path))
-            .ok_or("That isn't one of the installs we found.")?;
-        log!("{}: the mods go into {}", game.game_id, path.display());
-        app.state::<SettingsState>().update(|s| {
-            s.picked.insert(game.game_id.to_string(), path);
-        })?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+pub fn pick_install_for_mods(app: &Launcher, path: PathBuf) -> Result<(), String> {
+    let busy = &app.busy;
+    let _held = busy
+        .hold()
+        .ok_or("Wait until the install, update, repair or uninstall is done, then pick again.")?;
+    let settings = app.settings.get();
+    let game = CATALOG
+        .iter()
+        .find(|e| games::find(e.game_id, &settings.folders).iter().any(|i| i.path == path))
+        .ok_or("That isn't one of the installs we found.")?;
+    log!("{}: the mods go into {}", game.game_id, path.display());
+    app.settings.update(|s| {
+        s.picked.insert(game.game_id.to_string(), path);
+    })?;
+    Ok(())
 }
 
-#[tauri::command]
-pub fn remove_folder(app: AppHandle, path: PathBuf) -> Result<(), String> {
-    app.state::<SettingsState>()
-        .update(|s| s.folders.retain(|f| f != Path::new(&path)))?;
+pub fn remove_folder(app: &Launcher, path: PathBuf) -> Result<(), String> {
+    app.settings.update(|s| s.folders.retain(|f| f != Path::new(&path)))?;
     Ok(())
 }
 
@@ -914,7 +964,7 @@ mod tests {
 
     fn check(sources: &Sources, fake: &Arc<Fake>) -> ModReleases {
         let source = fake.clone() as Arc<dyn ReleaseSource>;
-        sources.releases_from(me_coop(), || Some(source), true)
+        sources.releases_from(me_coop(), || Some(source), Ask::Check)
     }
 
     #[test]
@@ -929,8 +979,30 @@ mod tests {
         let list = second.list.expect("the list that worked stays");
         assert_eq!(list.releases.len(), 2);
         assert!(list.source.is_some(), "this session's source still knows the downloads");
-        let now = sources.releases_from(me_coop(), || None, false);
+        let now = sources.releases_from(me_coop(), || None, Ask::No);
         assert!(now.list.is_some() && matches!(now.check, Check::Failed(_)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_check_by_itself_leaves_everything_as_it_was_when_offline() {
+        let (sources, dir) = sources("quietly");
+        let fake = Fake::new("a/b", &["1.3.0"]);
+        let quietly = || {
+            let source = fake.clone() as Arc<dyn ReleaseSource>;
+            sources.releases_from(me_coop(), || Some(source), Ask::Quietly)
+        };
+        assert!(matches!(check(&sources, &fake).check, Check::Done));
+        fake.offline.store(true, Ordering::SeqCst);
+        assert!(matches!(quietly().check, Check::Done));
+        assert!(sources.offline(), "so it's asked again soon");
+        assert!(
+            matches!(check(&sources, &fake).check, Check::Failed(_)),
+            "the player asked"
+        );
+        fake.offline.store(false, Ordering::SeqCst);
+        assert!(matches!(quietly().check, Check::Done));
+        assert!(!sources.offline());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -957,7 +1029,7 @@ mod tests {
         let next = Sources::new(dir.clone());
         fake.offline.store(true, Ordering::SeqCst);
         let source = fake.clone() as Arc<dyn ReleaseSource>;
-        let first = next.releases_from(me_coop(), || Some(source), false);
+        let first = next.releases_from(me_coop(), || Some(source), Ask::No);
         assert!(matches!(first.check, Check::NotChecked));
         assert_eq!(first.list.unwrap().releases.len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -970,7 +1042,7 @@ mod tests {
         let other = Fake::new("a/private", &["1.4.0"]);
         other.offline.store(true, Ordering::SeqCst);
         assert!(check(&sources, &other).list.is_none());
-        let none = sources.releases_from(me_coop(), || None, true);
+        let none = sources.releases_from(me_coop(), || None, Ask::Check);
         assert!(none.list.is_none() && matches!(none.check, Check::NoSource));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1143,7 +1215,7 @@ mod tests {
         assert!(matches!(later.check, Check::Done));
         go.send(()).unwrap();
         first.join().unwrap();
-        let now = sources.releases_from(me_coop(), || None, false);
+        let now = sources.releases_from(me_coop(), || None, Ask::No);
         assert!(matches!(now.check, Check::Done), "{:?}", now.check);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1155,9 +1227,22 @@ mod tests {
         let sources = Sources::new(dir);
         let settings = Settings::default();
         for entry in CATALOG {
-            let result = library_entry(entry, current(&sources, &settings, entry, true));
+            let result = library_entry(entry, current(&sources, &settings, entry, Ask::Check));
             println!("{}", serde_json::to_string_pretty(&result).unwrap());
         }
+        for again in ["again", "and again"] {
+            let from = Instant::now();
+            for entry in CATALOG {
+                current(&sources, &settings, entry, Ask::No);
+            }
+            println!("{again}: {} ms", from.elapsed().as_millis());
+        }
+        crate::seen::forget();
+        let from = Instant::now();
+        for entry in CATALOG {
+            current(&sources, &settings, entry, Ask::No);
+        }
+        println!("nothing remembered: {} ms", from.elapsed().as_millis());
         let _ = std::fs::remove_dir_all(&sources.dir);
     }
 }

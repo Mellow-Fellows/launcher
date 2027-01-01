@@ -14,11 +14,11 @@ This license is source available, not open source. It is one text for every Mell
 - **Licensor of the software (the Mellow Fellows):** Konstantin Köppe and Dominik König, jointly. "Mellow Fellows" is their shared name, not a company; the rights stay with them personally.
 - **The official repository:** https://github.com/Mellow-Fellows/launcher
 - **Credit places:** the About page, the footer of every page, and the first-start welcome page.
-- **The mark:** the files `ui/assets/monogram.svg` and `ui/assets/logo.svg`, the app icons made from them (`src-tauri/icons/`), and every drawing made from them.
+- **The mark:** the files `src-tauri/assets/monogram.svg` and `src-tauri/assets/logo.svg`, the app icons made from them (`src-tauri/icons/`), and every drawing made from them.
 - **Third-party notices:** the file `THIRD-PARTY-NOTICES.txt`.
 - **Contributors list:** the file `CONTRIBUTORS`.
-- **Not covered by this license:** the Rust crates and Rust's standard library the software is built with, the Windows installer's NSIS code, the libraries the Linux AppImage bundles and its runtime, the fonts in `ui/assets/fonts/` and the brand icons in `ui/assets/brands/` (see the third-party notices); the games and their files; the mods the software installs, which have licenses of their own; the platform parts.
-- **Platform parts:** Microsoft's Visual C++ runtime library (vcruntime) and Microsoft's WebView2 loader, which Windows builds contain, statically linked.
+- **Not covered by this license:** the Rust crates and Rust's standard library the software is built with, the Windows installer's NSIS code, the libraries the Linux AppImage bundles and its runtime, the fonts in `src-tauri/assets/fonts/` and the brand icons in `src-tauri/assets/brands/` (see the third-party notices); the games and their files; the mods the software installs, which have licenses of their own; the platform parts.
+- **Platform parts:** Microsoft's Visual C++ runtime library (vcruntime), which Windows builds contain, statically linked.
 - **Other makers' names (disclaimer):** Electronic Arts, BioWare, Valve, Microsoft, GitHub, Patreon, Reddit and Google (YouTube).
 - **Never in a contribution:** code or files from the games, and decompiled code.
 

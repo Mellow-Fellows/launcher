@@ -2,6 +2,15 @@
 
 What changed in each release of the Mellow Fellows Launcher, newest first. Each release's notes on GitHub are its section here.
 
+## 1.0.3 (2027-01-02)
+
+- **Faster and lighter.** We rebuilt the launcher's interface from scratch. It opens in a moment, reacts as soon as you click, and takes less than half the memory next to your game. The Linux download is now about 10 MB instead of 82.
+- **Checks for updates by itself.** While it's open, the launcher now looks for new versions of our mods and of itself every hour. "Check for updates" now covers both, too. If you'd rather only check by hand, turn off "Check automatically" in Settings.
+- **Crash reports.** If a game crashed recently on Windows, "Collect logs for a bug report" can now include the crash report, if you want. We scrub personal data from it first.
+- **Leaner bug reports.** The zip now has only log files, no longer the mod's settings.
+- **Clearer uninstall.** The dialog now says that the mod's settings and logs stay on your PC.
+- **Less motion.** If you've turned animations off in your system, the launcher now stands still too.
+
 ## 1.0.2 (2026-12-27)
 
 - **One ME-Coop for all of Legendary Edition.** ME-Coop's card is now ready for more games of the trilogy. ME-Coop supports Mass Effect 1 today; once a release brings another game, the launcher installs, updates and repairs it from the same card.

@@ -7,33 +7,25 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{MutexGuard, TryLockError};
 
+use crate::launcher::Launcher;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
 
 use crate::access;
 use crate::catalog::CATALOG;
 use crate::games::{self, Install};
 use crate::install::{self, Step};
-use crate::library::{self, Card, Check, Current, Sources};
+use crate::library::{self, Card, Check, Current};
 use crate::manifest::Manifest;
 use crate::record::Records;
-use crate::settings::SettingsState;
 use crate::state::{self, ModState};
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(PartialEq, Eq, Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Action {
     Install,
     Update,
     Repair,
     Uninstall,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Progress<'a> {
-    mod_id: &'a str,
-    step: Step,
 }
 
 #[derive(Default)]
@@ -59,29 +51,25 @@ impl Busy {
 const RUNNING: &str = "The game is running. Close it to install, update, repair or uninstall.";
 pub const INSTALL_CHANGED: &str = "The game install the mods go into changed meanwhile. Have a look, then try again.";
 
-#[tauri::command]
-pub async fn mod_action(
-    app: AppHandle,
+pub fn mod_action(
+    app: &Launcher,
     mod_id: String,
     action: Action,
     install: Option<PathBuf>,
+    progress: &dyn Fn(Step),
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let result = run(&app, &mod_id, action, install.as_deref());
-        match &result {
-            Ok(()) => log!("{mod_id}: {action:?} done"),
-            Err(e) => log!("{mod_id}: {action:?} failed: {e}"),
-        }
-        result
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let result = run(app, &mod_id, action, install.as_deref(), progress);
+    match &result {
+        Ok(()) => log!("{mod_id}: {action:?} done"),
+        Err(e) => log!("{mod_id}: {action:?} failed: {e}"),
+    }
+    result
 }
 
-fn target(app: &AppHandle, mod_id: &str, seen: Option<&Path>) -> Result<(Current, Install), String> {
+fn target(app: &Launcher, mod_id: &str, seen: Option<&Path>) -> Result<(Current, Install), String> {
     let entry = CATALOG.iter().find(|e| e.id == mod_id).ok_or("no such mod")?;
-    let settings = app.state::<SettingsState>().get();
-    let current = library::current(&app.state::<Sources>(), &settings, entry, false);
+    let settings = app.settings.get();
+    let current = library::current(&app.sources, &settings, entry, library::Ask::No);
     let install = current.install.clone().ok_or("the game wasn't found")?;
     if seen.is_some_and(|seen| !games::same_folder(seen, &install.path)) {
         return Err(INSTALL_CHANGED.into());
@@ -152,76 +140,68 @@ fn access_dirs(action: Action, current: &Current, install: &Install) -> Result<V
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccessNeeded {
-    path: String,
-    can_grant: bool,
+    pub path: String,
+    pub can_grant: bool,
 }
 
-#[tauri::command]
-pub async fn check_access(
-    app: AppHandle,
+pub fn check_access(
+    app: &Launcher,
     mod_id: String,
     action: Action,
     install: Option<PathBuf>,
 ) -> Result<Option<AccessNeeded>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let (current, install) = target(&app, &mod_id, install.as_deref())?;
-        if current.running {
-            return Err(RUNNING.into());
-        }
-        let dirs = access_dirs(action, &current, &install)?;
-        let Some(dir) = dirs.into_iter().find(|d| !access::writable(d)) else {
-            return Ok(None);
-        };
-        log!("{mod_id}: {} isn't writable; asking for permission", dir.display());
-        Ok(Some(AccessNeeded {
-            path: dir.display().to_string(),
-            can_grant: cfg!(windows),
-        }))
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    let (current, install) = target(app, &mod_id, install.as_deref())?;
+    if current.running {
+        return Err(RUNNING.into());
+    }
+    let dirs = access_dirs(action, &current, &install)?;
+    let Some(dir) = dirs.into_iter().find(|d| !access::writable(d)) else {
+        return Ok(None);
+    };
+    log!("{mod_id}: {} isn't writable; asking for permission", dir.display());
+    Ok(Some(AccessNeeded {
+        path: dir.display().to_string(),
+        can_grant: cfg!(windows),
+    }))
 }
 
-#[tauri::command]
-pub async fn grant_access(
-    app: AppHandle,
-    mod_id: String,
+pub fn grant_access(app: &Launcher, mod_id: String, action: Action, install: Option<PathBuf>) -> Result<(), String> {
+    let (current, install) = target(app, &mod_id, install.as_deref())?;
+    if current.running {
+        return Err(RUNNING.into());
+    }
+    let dirs = access_dirs(action, &current, &install)?;
+    let Some(dir) = dirs.into_iter().find(|d| !access::writable(d)) else {
+        return Ok(());
+    };
+    if let Err(e) = access::grant(&dir) {
+        log!("{mod_id}: no permission for {}: {e}", dir.display());
+        return Err(e);
+    }
+    if !access::writable(&dir) {
+        log!("{mod_id}: permission given, but {} still isn't writable", dir.display());
+        return Err(format!(
+            "Windows gave the permission, but {} still isn't writable.",
+            dir.display()
+        ));
+    }
+    log!("{mod_id}: permission given for {}", dir.display());
+    Ok(())
+}
+
+fn run(
+    app: &Launcher,
+    mod_id: &str,
     action: Action,
-    install: Option<PathBuf>,
+    seen: Option<&Path>,
+    progress: &dyn Fn(Step),
 ) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let (current, install) = target(&app, &mod_id, install.as_deref())?;
-        if current.running {
-            return Err(RUNNING.into());
-        }
-        let dirs = access_dirs(action, &current, &install)?;
-        let Some(dir) = dirs.into_iter().find(|d| !access::writable(d)) else {
-            return Ok(());
-        };
-        if let Err(e) = access::grant(&dir) {
-            log!("{mod_id}: no permission for {}: {e}", dir.display());
-            return Err(e);
-        }
-        if !access::writable(&dir) {
-            log!("{mod_id}: permission given, but {} still isn't writable", dir.display());
-            return Err(format!(
-                "Windows gave the permission, but {} still isn't writable.",
-                dir.display()
-            ));
-        }
-        log!("{mod_id}: permission given for {}", dir.display());
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-fn run(app: &AppHandle, mod_id: &str, action: Action, seen: Option<&Path>) -> Result<(), String> {
-    let busy = app.state::<Busy>();
+    let busy = &app.busy;
     let _busy = busy
         .lock
         .lock()
         .map_err(|_| "an earlier action failed badly; restart the launcher")?;
+    let _fresh = crate::seen::Fresh::new();
     let (current, install) = target(app, mod_id, seen)?;
     match &current.latest {
         Some(latest) => log!(
@@ -248,7 +228,7 @@ fn run(app: &AppHandle, mod_id: &str, action: Action, seen: Option<&Path>) -> Re
     if let Some(dir) = dirs.iter().find(|d| !access::writable(d)) {
         return Err(format!("the launcher can't write to {}", dir.display()));
     }
-    let mut records = Records::load(library::records_path(app)?)?;
+    let mut records = Records::load(library::records_path(app))?;
     let previous = records.get(&install.path, mod_id).cloned();
     let releases = current
         .releases
@@ -290,7 +270,7 @@ fn run(app: &AppHandle, mod_id: &str, action: Action, seen: Option<&Path>) -> Re
             Ok(())
         },
         &mut |step| {
-            let _ = app.emit("mod-progress", Progress { mod_id, step });
+            progress(step);
         },
     );
     let result = result.and_then(|record| records.set(&install.path, mod_id, Some(record)));

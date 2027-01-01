@@ -35,6 +35,6 @@ You may fork, change and share the Mellow Fellows Launcher under the Mellow Fell
 - never charge for it or earn from it;
 - share it publicly only in a public code repository (GitHub, GitLab, Codeberg) with its source, or privately with people you know; not on mod sites, app stores or file hosts. Links from anywhere are fine; a page or post that offers or links to your builds says they are unofficial.
 
-A build of your version should update itself from your own releases, not from ours: set the updater's address and public key in `src-tauri/tauri.conf.json` to your own (`cargo tauri signer generate` makes a key). Otherwise our next release replaces your build.
+A build of your version should update itself from your own releases, not from ours: set `PUBLIC_REPO` in `src-tauri/src/launcher_update.rs` and the public key in `src-tauri/updater-key.pub` to your own (`cargo tauri signer generate` makes a key). Otherwise our next release replaces your build.
 
 To get a fix into the official Mellow Fellows Launcher the quickest way, send it as a pull request.

@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::manifest::{GameBuild, Loader, Manifest, Part, part_folder};
 use crate::record::InstallRecord;
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ModState {
     NotSupported,
@@ -84,7 +84,7 @@ const KNOWN_PROXIES: &[&str] = &[
 
 const ENHANCED_BINK: &str = "59db3ee4dc7ff3a4cb74bbf4261baf24b40c4109f23883e81061164ed904a04a";
 
-#[derive(Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OtherMods {
     pub loader: Option<ForeignLoader>,
@@ -93,7 +93,7 @@ pub struct OtherMods {
     pub blocked: bool,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ForeignLoader {
     ModManager,
@@ -140,7 +140,7 @@ pub fn other_mods_in_new_parts(game: &Path, release: &Manifest, record: Option<&
     disk.others_of(&parts, record)
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Recorded {
     pub version: String,
@@ -327,7 +327,7 @@ impl<'a> Disk<'a> {
         let root = self.root;
         self.hashes
             .entry(path.to_string())
-            .or_insert_with(|| sha256_file(&root.join(path)).ok())
+            .or_insert_with(|| crate::seen::sha256(&root.join(path)))
     }
 
     fn other_mods(&mut self, release: &Manifest, record: Option<&InstallRecord>) -> OtherMods {

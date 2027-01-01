@@ -9,94 +9,54 @@ mod access;
 mod actions;
 mod app;
 mod catalog;
+mod dump;
+mod fatal;
 mod files;
 mod games;
 mod github;
 mod install;
 mod kept;
+mod launcher;
 mod launcher_update;
 mod library;
 mod manifest;
+mod motion;
 mod record;
 mod running;
+mod seen;
 mod settings;
+mod single;
 mod source;
 mod state;
+mod ui;
 mod vdf;
 
-use tauri::{Emitter, Manager, WindowEvent};
+use std::sync::Arc;
+
+use launcher::Launcher;
 
 fn main() {
-    let builder = tauri::Builder::default();
-    let builder = if cfg!(debug_assertions) {
-        builder
-    } else {
-        builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            log!("started again: the open window comes forward");
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
-        }))
+    library::started();
+    let Some(dir) = Launcher::data_dir() else {
+        eprintln!("there's no folder for the launcher's data");
+        std::process::exit(1);
     };
-    builder
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(actions::Busy::default())
-        .manage(files::CollectedLogs::default())
-        .setup(|app| {
-            let dir = app.path().app_local_data_dir()?;
-            log::init(&dir);
-            log!(
-                "launcher {} ({}, {}) on {} {}",
-                app.package_info().version,
-                option_env!("MF_BUILD").unwrap_or("dev"),
-                launcher_update::track(),
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            );
-            app.manage(settings::SettingsState::load(dir.join("settings.json")));
-            app.manage(library::Sources::new(dir.clone()));
-            if let Err(e) = settings::init_credential_store() {
-                log!("no credential store, so no token for private builds: {e}");
-            }
-            Ok(())
-        })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event
-                && window.state::<actions::Busy>().writing()
-            {
-                api.prevent_close();
-                log!("closing waits: the game folder is being changed");
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-                let _ = window.emit("close-refused", ());
-            }
-        })
-        .invoke_handler(tauri::generate_handler![
-            library::library,
-            library::details,
-            library::games,
-            library::add_folder,
-            library::remove_folder,
-            library::pick_install_for_mods,
-            actions::mod_action,
-            actions::check_access,
-            actions::grant_access,
-            files::collect_logs,
-            files::clear_logs,
-            files::backup_saves,
-            app::get_settings,
-            app::set_settings,
-            app::set_token,
-            app::about,
-            app::third_party_notices,
-            app::open_folder,
-            launcher_update::check_launcher_update,
-            launcher_update::install_launcher_update,
-        ])
-        .run(tauri::generate_context!())
-        .expect("error while running the launcher");
+    log::init(&dir);
+    log!(
+        "launcher {} ({}, {}) on {} {}",
+        launcher::VERSION,
+        launcher::BUILD,
+        launcher_update::track(),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    log::listen();
+    fatal::watch();
+    let (again, told) = ui::Again::new();
+    if !cfg!(debug_assertions) && !single::acquire(move || again.set()) {
+        log!("the launcher runs already: its window comes forward");
+        return;
+    }
+    launcher::clear_leftovers(&dir);
+    ui::run(Arc::new(Launcher::load(dir)), told);
 }

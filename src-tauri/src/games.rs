@@ -133,7 +133,12 @@ pub fn title(game: &str, part: &str) -> &'static str {
 }
 
 pub fn exe_version(game: &str, part: &str, install: &Path) -> Option<String> {
-    pe_version(&fs::read(install.join(part_of(game, part)?.exe)).ok()?)
+    crate::seen::version(&install.join(part_of(game, part)?.exe), pe_version)
+}
+
+pub fn exe_names(game: &str) -> Vec<&'static str> {
+    let parts = game_ids(game).map_or(&[][..], |ids| ids.parts);
+    parts.iter().filter_map(|p| p.exe.rsplit('/').next()).collect()
 }
 
 pub fn versions(game: &str, install: &Path) -> Vec<(&'static str, String)> {
@@ -144,8 +149,14 @@ pub fn versions(game: &str, install: &Path) -> Vec<(&'static str, String)> {
 
 pub fn running(game: &str, install: &Path) -> Vec<&'static str> {
     let parts = game_ids(game).map_or(&[][..], |ids| ids.parts);
-    let runs = |p: &&GamePart| crate::running::running(install, p.exe);
-    parts.iter().filter(runs).map(|p| p.id).collect()
+    let exes: Vec<&str> = parts.iter().map(|p| p.exe).collect();
+    let runs = crate::running::running(install, &exes);
+    parts
+        .iter()
+        .zip(runs)
+        .filter(|(_, runs)| *runs)
+        .map(|(p, _)| p.id)
+        .collect()
 }
 
 fn pe_version(data: &[u8]) -> Option<String> {
@@ -485,21 +496,31 @@ fn prefix_installs(prefix: &Path, ids: &GameIds) -> Vec<(Store, PathBuf)> {
 }
 
 fn prefix_install_dir(prefix: &Path, folder: &str) -> Option<String> {
-    let text = fs::read_to_string(prefix.join("system.reg")).ok()?;
-    let keys = [
-        format!(r"[software\\wow6432node\\bioware\\{}]", folder.to_lowercase()),
-        format!(r"[software\\bioware\\{}]", folder.to_lowercase()),
-    ];
-    let mut in_key = false;
+    let folder = folder.to_lowercase();
+    let dirs = crate::seen::bioware_dirs(&prefix.join("system.reg"), |p| {
+        Some(bioware_dirs(&fs::read_to_string(p).ok()?))
+    })?;
+    dirs.into_iter().find(|(name, _)| *name == folder).map(|(_, dir)| dir)
+}
+
+fn bioware_dirs(text: &str) -> Vec<(String, String)> {
+    let mut dirs = Vec::new();
+    let mut key = None;
     for line in text.lines() {
         if line.starts_with('[') {
             let lower = line.to_lowercase();
-            in_key = keys.iter().any(|k| lower.starts_with(k.as_str()));
-        } else if in_key && let Some(value) = line.strip_prefix(r#""Install Dir"=""#) {
-            return Some(reg_string(value)?.trim_end_matches('\\').to_string());
+            let name = [r"[software\\wow6432node\\bioware\\", r"[software\\bioware\\"]
+                .iter()
+                .find_map(|k| lower.strip_prefix(k));
+            key = name.and_then(|n| n.split_once(']')).map(|(name, _)| name.to_string());
+        } else if let Some(name) = &key
+            && let Some(value) = line.strip_prefix(r#""Install Dir"=""#)
+            && let Some(dir) = reg_string(value)
+        {
+            dirs.push((name.clone(), dir.trim_end_matches('\\').to_string()));
         }
     }
-    None
+    dirs
 }
 
 fn reg_string(text: &str) -> Option<String> {

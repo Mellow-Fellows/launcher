@@ -44,7 +44,10 @@ if docker image inspect "$image" >/dev/null 2>&1; then
     echo "rebuild: the build image $image, already there"
 else
     echo "rebuild: the build image $image, from ${sha:0:12}'s build/ files"
-    git archive "$sha" build rust-toolchain.toml .dockerignore | docker build -q -f build/Dockerfile -t "$image" - >/dev/null
+    log=$(mktemp)
+    git archive "$sha" build rust-toolchain.toml .dockerignore |
+        docker build --progress=plain -f build/Dockerfile -t "$image" - >"$log" 2>&1 || { tail -n 80 "$log" >&2; exit 1; }
+    rm -f "$log"
 fi
 [[ $mode == image ]] && exit 0
 

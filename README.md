@@ -20,7 +20,7 @@
 
 ## Get a mod ready, then play the way you always do.
 
-The launcher installs our mods, keeps them up to date, repairs them when something undoes them, and removes them again without a trace. It finds your game on its own, checks every file before anything in your game folder changes, and tells you in plain words what it's doing and why.
+The launcher installs our mods, keeps them up to date, repairs them when something undoes them, and removes them again cleanly. It finds your game on its own, checks every file before anything in your game folder changes, and tells you in plain words what it's doing and why.
 
 It doesn't replace your game's launcher or store. Once a mod is ready, you start your game as usual: from Steam, the EA app, or wherever you always do. No accounts, no ads, nothing to sign up for.
 
@@ -45,7 +45,7 @@ It doesn't replace your game's launcher or store. Once a mod is ready, you start
     <td><b>One click, a few seconds</b><br><br>The launcher downloads the release, checks every file against its checksum, and only then puts it in your game folder. If anything goes wrong on the way, your game stays exactly as it was.</td>
   </tr>
   <tr>
-    <td width="50%"><img src="media/done.png" alt="Updated to v1.0.2: you're all set" width="100%"></td>
+    <td width="50%"><img src="media/done.png" alt="Updated to v1.0.3: you're all set" width="100%"></td>
     <td><b>Then go play</b><br><br>When it's done, it tells you how to check the mod works in your game. Playing with friends? It reminds you that everyone needs the same version.</td>
   </tr>
 </table>
@@ -77,10 +77,10 @@ It doesn't replace your game's launcher or store. Once a mod is ready, you start
 - **Game running?** It waits until you close the game before it changes anything.
 - **Offline is fine:** your installed mods keep working, the launcher remembers the last releases it saw, and you can still uninstall. Installing and updating wait until you're back online.
 - **No admin rights:** it installs for your Windows user only. A game in a protected folder (the EA app's, in `C:\Program Files`) gets Windows' own permission prompt once, for that one folder, and never again.
-- **Clean uninstall:** it removes only what it added, removes the ASI loader only if it installed it and nothing else uses it, and never touches your saves.
+- **Clean uninstall:** it removes only what it added, removes the ASI loader only if it installed it and nothing else uses it, and never touches your saves. The mod's own settings and logs stay on your PC, in case you come back.
 - **An existing ASI loader stays:** one set up by ME3Tweaks Mod Manager is reused as it is.
-- **Bug reports made easy:** "Collect logs for a bug report" puts the mod's logs from every game of the trilogy, the launcher's own log and a summary of what's installed where (other mods it found included) into one zip. Afterwards it offers to clear the game's logs, so your next report starts fresh.
-- **Check for updates at start,** or only when you press the button: your choice in Settings.
+- **Bug reports made easy:** "Collect logs for a bug report" puts the mod's logs from every game of the trilogy, the launcher's own log and a summary of what's installed where (other mods it found included) into one zip. If the game crashed recently and Windows kept a crash dump, you can include a small part of it: where it crashed, without the rest of the game's memory. Afterwards it offers to clear the game's logs, so your next report starts fresh.
+- **Checks for updates by itself,** for the mods and the launcher: at start and every hour while it's open, or only when you press the button. Your choice in Settings.
 - **Test builds** for our testers, switched on in Settings. Things may break there.
 - **Made for the Steam Deck's screen** as well as a desktop's.
 
@@ -162,7 +162,7 @@ The `LICENSE.md` file is binding; this is only a summary. Builds contain third-p
 
 We're the <a href="https://www.mellow-fellows.eu">Mellow Fellows</a>: Konstantin and Dominik, two friends who simply wanted to play Mass Effect together. We built this launcher so getting our mods running is one click, not a list of steps. If you'd like to say thanks, our <a href="https://www.patreon.com/cw/MellowFellows">Patreon</a> is a completely optional tip jar. Follow along on <a href="https://www.youtube.com/@MellowFellowsOfficial">YouTube</a>, or hang out with us on <a href="https://discord.gg/sKvhjmZVBW">Discord</a>.
 
-We're both software engineers by trade and have been building software for over 15 years. The launcher and our mods are our own projects, so here every call is ours: what they should be, how they're built and when they're good enough to ship. AI is one of the tools we use for them, just like in our regular jobs: we write very little code by hand these days, and our work has shifted from writing code to architecting it. For two people working in their free time, projects of this size wouldn't be feasible without it.
+We're both software engineers by trade and have been building software for over 15 years. The launcher and our mods are our own projects, so here every call is ours: what they should be, how they're built and when they're good enough to ship. AI is one of the tools we use for them, just like in our regular jobs: we write very little code by hand these days, and our work has shifted from writing code to architecting it.
 
 <br clear="left">
 
@@ -170,7 +170,7 @@ We're both software engineers by trade and have been building software for over 
 
 The launcher stands on some excellent open-source work:
 
-- **<a href="https://tauri.app">Tauri</a>** and the Rust crates it's built with: the app around everything you see.
+- **<a href="https://gpui.rs">GPUI</a>** by the makers of the <a href="https://zed.dev">Zed</a> editor, and the other Rust crates it's built with: everything you see.
 - **<a href="https://github.com/ME3Tweaks/LEBinkProxy">LEBinkProxy</a>** by <a href="https://github.com/ME3Tweaks">ME3Tweaks</a>: the ASI loader the launcher installs for our mods, used with thanks.
 - **Fraunces, Nunito and JetBrains Mono:** the fonts, under the SIL Open Font License 1.1.
 - **<a href="https://simpleicons.org">Simple Icons</a>:** the brand icons, under CC0.

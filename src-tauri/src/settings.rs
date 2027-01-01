@@ -97,23 +97,30 @@ const USER: &str = "github-token";
 
 static STORE: OnceLock<Result<(), String>> = OnceLock::new();
 
-pub fn init_credential_store() -> Result<(), String> {
+fn credential_store() -> Result<(), String> {
+    let open = || {
+        #[cfg(windows)]
+        let store = windows_native_keyring_store::Store::new();
+        #[cfg(target_os = "macos")]
+        let store = apple_native_keyring_store::keychain::Store::new();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let store = zbus_secret_service_keyring_store::Store::new();
+        keyring_core::set_default_store(store.map_err(|e| format!("credential store: {e}"))?);
+        Ok(())
+    };
     STORE
         .get_or_init(|| {
-            #[cfg(windows)]
-            let store = windows_native_keyring_store::Store::new();
-            #[cfg(target_os = "macos")]
-            let store = apple_native_keyring_store::keychain::Store::new();
-            #[cfg(all(unix, not(target_os = "macos")))]
-            let store = zbus_secret_service_keyring_store::Store::new();
-            keyring_core::set_default_store(store.map_err(|e| format!("credential store: {e}"))?);
-            Ok(())
+            let opened = open();
+            if let Err(e) = &opened {
+                log!("no credential store, so no token for private builds: {e}");
+            }
+            opened
         })
         .clone()
 }
 
 pub fn credential_store_error() -> Option<String> {
-    STORE.get().and_then(|r| r.clone().err())
+    credential_store().err()
 }
 
 pub fn credential_store_name() -> &'static str {
@@ -129,6 +136,7 @@ pub fn credential_store_name() -> &'static str {
 pub const ENTRY_NAME: &str = "Mellow Fellows Launcher: GitHub token";
 
 fn entry() -> Result<keyring_core::Entry, String> {
+    credential_store()?;
     let error = |e: keyring_core::Error| format!("credential store: {e}");
     #[cfg(windows)]
     let entry = keyring_core::Entry::new_with_modifiers(
@@ -194,7 +202,7 @@ mod tests {
     #[test]
     #[ignore]
     fn credential_store_here() {
-        init_credential_store().unwrap();
+        credential_store().unwrap();
         let entry = keyring_core::Entry::new("eu.mellow-fellows.launcher.test", "test").unwrap();
         let _ = token();
         entry.set_password("not a token").unwrap();

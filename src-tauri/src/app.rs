@@ -3,91 +3,91 @@
 // See LICENSE.md.
 use std::collections::BTreeMap;
 
+use crate::launcher::Launcher;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
-use tauri_plugin_opener::OpenerExt;
 
 use crate::catalog::CATALOG;
-use crate::library::{self, Sources};
-use crate::settings::{self, SettingsState};
+use crate::settings;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
-    welcome_done: bool,
-    check_at_start: bool,
-    test_builds: bool,
-    developer: bool,
-    private_repos: BTreeMap<String, String>,
-    mods: Vec<ModName>,
-    has_token: bool,
-    token_store: TokenStore,
-    launcher_repo: Option<&'static str>,
-    data_dir: String,
+    pub welcome_done: bool,
+    pub check_at_start: bool,
+    pub test_builds: bool,
+    pub developer: bool,
+    pub private_repos: BTreeMap<String, String>,
+    pub mods: Vec<ModName>,
+    pub has_token: bool,
+    pub token_store: TokenStore,
+    pub launcher_repo: Option<&'static str>,
+    pub data_dir: String,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct TokenStore {
-    name: &'static str,
-    entry: &'static str,
-    error: Option<String>,
+pub struct TokenStore {
+    pub name: &'static str,
+    pub entry: &'static str,
+    pub error: Option<String>,
 }
 
 #[derive(Serialize)]
-struct ModName {
-    id: &'static str,
-    name: &'static str,
+pub struct ModName {
+    pub id: &'static str,
+    pub name: &'static str,
 }
 
-#[tauri::command]
-pub async fn get_settings(app: AppHandle) -> Result<SettingsView, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let s = app.state::<SettingsState>().get();
-        Ok(SettingsView {
-            welcome_done: s.welcome_done,
-            check_at_start: s.check_at_start,
-            test_builds: s.test_builds,
-            developer: s.developer,
-            private_repos: s.private_repos,
-            mods: CATALOG.iter().map(|e| ModName { id: e.id, name: e.name }).collect(),
-            has_token: matches!(settings::token(), Ok(Some(_))),
-            token_store: TokenStore {
-                name: settings::credential_store_name(),
-                entry: settings::ENTRY_NAME,
-                error: settings::credential_store_error(),
-            },
-            launcher_repo: crate::launcher_update::internal_repo(),
-            data_dir: app
-                .path()
-                .app_local_data_dir()
-                .map_err(|e| e.to_string())?
-                .display()
-                .to_string(),
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
+#[derive(Clone, Default)]
+pub struct TokenState {
+    pub saved: bool,
+    pub error: Option<String>,
 }
 
-#[derive(Deserialize)]
+pub fn token_state() -> TokenState {
+    TokenState {
+        saved: matches!(settings::token(), Ok(Some(_))),
+        error: settings::credential_store_error(),
+    }
+}
+
+pub fn get_settings(app: &Launcher, token: &TokenState) -> SettingsView {
+    let s = app.settings.get();
+    SettingsView {
+        welcome_done: s.welcome_done,
+        check_at_start: s.check_at_start,
+        test_builds: s.test_builds,
+        developer: s.developer,
+        private_repos: s.private_repos,
+        mods: CATALOG.iter().map(|e| ModName { id: e.id, name: e.name }).collect(),
+        has_token: token.saved,
+        token_store: TokenStore {
+            name: settings::credential_store_name(),
+            entry: settings::ENTRY_NAME,
+            error: token.error.clone(),
+        },
+        launcher_repo: crate::launcher_update::internal_repo(),
+        data_dir: app.dir.display().to_string(),
+    }
+}
+
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsChange {
-    welcome_done: Option<bool>,
-    check_at_start: Option<bool>,
-    test_builds: Option<bool>,
-    developer: Option<bool>,
-    private_repos: Option<BTreeMap<String, String>>,
+    pub welcome_done: Option<bool>,
+    pub check_at_start: Option<bool>,
+    pub test_builds: Option<bool>,
+    pub developer: Option<bool>,
+    pub private_repos: Option<BTreeMap<String, String>>,
 }
 
-#[tauri::command]
-pub fn set_settings(app: AppHandle, change: SettingsChange) -> Result<(), String> {
+pub fn set_settings(app: &Launcher, change: SettingsChange) -> Result<(), String> {
     if let Some(repos) = &change.private_repos
         && let Some(bad) = repos.values().find(|r| !r.is_empty() && !settings::is_repo(r))
     {
         return Err(format!("“{bad}” isn't a GitHub repository (owner/name)."));
     }
-    app.state::<SettingsState>().update(|s| {
+    app.settings.update(|s| {
         if let Some(v) = change.welcome_done {
             s.welcome_done = v;
         }
@@ -107,64 +107,11 @@ pub fn set_settings(app: AppHandle, change: SettingsChange) -> Result<(), String
     Ok(())
 }
 
-#[tauri::command]
-pub async fn set_token(token: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let token = token.trim();
-        settings::set_token((!token.is_empty()).then_some(token))
-    })
-    .await
-    .map_err(|e| e.to_string())?
+pub fn set_token(token: String) -> Result<(), String> {
+    let token = token.trim();
+    settings::set_token((!token.is_empty()).then_some(token))
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct About {
-    version: String,
-    build: &'static str,
-    track: &'static str,
-}
-
-#[tauri::command]
 pub fn third_party_notices() -> &'static str {
     include_str!("../../THIRD-PARTY-NOTICES.txt")
-}
-
-#[tauri::command]
-pub fn about(app: AppHandle) -> About {
-    About {
-        version: app.package_info().version.to_string(),
-        build: option_env!("MF_BUILD").unwrap_or("dev"),
-        track: crate::launcher_update::track(),
-    }
-}
-
-#[tauri::command]
-pub async fn open_folder(app: AppHandle, which: String, mod_id: Option<String>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let path = match which.as_str() {
-            "data" => {
-                let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
-                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                dir
-            }
-            "game" => {
-                let entry = CATALOG
-                    .iter()
-                    .find(|e| Some(e.id) == mod_id.as_deref())
-                    .ok_or("no such mod")?;
-                let settings = app.state::<SettingsState>().get();
-                library::current(&app.state::<Sources>(), &settings, entry, false)
-                    .install
-                    .ok_or("the game wasn't found")?
-                    .path
-            }
-            _ => return Err("no such folder".into()),
-        };
-        app.opener()
-            .open_path(path.display().to_string(), None::<&str>)
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
 }
